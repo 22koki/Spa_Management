@@ -252,22 +252,89 @@ class ConfirmPaymentView(APIView):
         return Response(PaymentSerializer(payment).data)
 
 
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def mpesa_callback(request):
     expected = os.getenv('MPESA_CALLBACK_TOKEN', '')
-    if not expected or not hmac.compare_digest(request.query_params.get('token', ''), expected):
-        return Response(status=401)
-    body = request.data.get('Body', {}).get('stkCallback', {})
-    payment = Payment.objects.filter(provider_reference=body.get('CheckoutRequestID')).first()
-    if payment and body.get('ResultCode') == 0:
-        items = body.get('CallbackMetadata', {}).get('Item', [])
-        receipt = next((item.get('Value') for item in items if item.get('Name') == 'MpesaReceiptNumber'), '')
-        payment.mark_paid(str(receipt))
-    elif payment:
-        payment.status = 'failed'; payment.save(update_fields=['status'])
-    return Response(status=200)
+    supplied = request.query_params.get('token', '')
 
+    if not expected or not hmac.compare_digest(supplied, expected):
+        return Response(status=401)
+
+    body = request.data.get('Body', {}).get('stkCallback', {})
+    checkout_id = body.get('CheckoutRequestID')
+
+    if not checkout_id:
+        return Response(status=200)
+
+    try:
+        result_code = int(body.get('ResultCode'))
+    except (TypeError, ValueError):
+        return Response(status=200)
+
+    with transaction.atomic():
+        payment = (
+            Payment.objects.select_for_update()
+            .filter(
+                provider_reference=checkout_id,
+                method='mpesa_stk',
+            )
+            .first()
+        )
+
+        if not payment:
+            return Response(status=200)
+
+        # Never downgrade an already confirmed payment.
+        if payment.status == 'paid':
+            return Response(status=200)
+
+        if result_code != 0:
+            payment.status = 'failed'
+            payment.save(update_fields=['status'])
+            return Response(status=200)
+
+        items = body.get('CallbackMetadata', {}).get('Item', [])
+
+        receipt = next(
+            (item.get('Value') for item in items
+             if item.get('Name') == 'MpesaReceiptNumber'),
+            None,
+        )
+
+        received_amount = next(
+            (item.get('Value') for item in items
+             if item.get('Name') == 'Amount'),
+            None,
+        )
+
+        # A successful callback must contain both values.
+        if not receipt or received_amount is None:
+            return Response(status=200)
+
+        try:
+            received_amount = Decimal(str(received_amount))
+        except Exception:
+            return Response(status=200)
+
+        # Never confirm a payment whose received amount differs.
+        if received_amount != payment.amount:
+            return Response(status=200)
+
+        # Keep CheckoutRequestID in provider_reference.
+        # Store the actual Safaricom receipt separately.
+        payment.status = 'paid'
+        payment.date_paid = timezone.now()
+        payment.receipt_number = str(receipt)
+
+        payment.save(update_fields=[
+            'status',
+            'date_paid',
+            'receipt_number',
+        ])
+
+    return Response(status=200)
 
 @api_view(['POST'])
 @permission_classes([AllowAny])

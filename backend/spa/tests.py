@@ -1,8 +1,9 @@
 from datetime import time, timedelta
-
+from unittest.mock import patch
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+
 
 from .models import (
     Availability,
@@ -173,23 +174,150 @@ class PaymentWorkflowTests(APITestCase):
         payment.refresh_from_db()
         self.assertEqual(payment.status, 'pending')
 
+   
     def test_till_reference_is_required_and_cannot_be_reused(self):
         self.client.force_authenticate(self.client_user)
+
         missing = self.client.post(
-            '/api/payments/', {'booking': self.booking.pk, 'method': 'mpesa_till'}, format='json'
+            '/api/payments/',
+            {'booking': self.booking.pk, 'method': 'mpesa_till'},
+            format='json',
         )
         self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+
         Payment.objects.create(
-            booking=self.other_booking, amount=self.service.price, method='mpesa_till',
-            customer_reference='TKA12ABC34'
+            booking=self.other_booking,
+            amount=self.service.price,
+            method='mpesa_till',
+            customer_reference='TKA12ABC34',
         )
+
         duplicate = self.client.post(
             '/api/payments/',
-            {'booking': self.booking.pk, 'method': 'mpesa_till', 'customer_reference': 'tka12abc34'},
+            {
+                'booking': self.booking.pk,
+                'method': 'mpesa_till',
+                'customer_reference': 'tka12abc34',
+            },
             format='json',
         )
         self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('customer_reference', duplicate.data)
+
+    def test_mpesa_callback_marks_matching_stk_payment_as_paid(self):
+        payment = Payment.objects.create(
+            booking=self.booking,
+            amount='3500.00',
+            method='mpesa_stk',
+            phone_number='254712345678',
+            status='processing',
+            provider_reference='ws_CO_TEST_123',
+        )
+
+        callback = {
+            'Body': {
+                'stkCallback': {
+                    'CheckoutRequestID': 'ws_CO_TEST_123',
+                    'ResultCode': 0,
+                    'CallbackMetadata': {
+                        'Item': [
+                            {'Name': 'Amount', 'Value': 3500},
+                            {'Name': 'MpesaReceiptNumber', 'Value': 'TEST123456'},
+                        ]
+                    },
+                }
+            }
+        }
+
+        with patch.dict('os.environ', {'MPESA_CALLBACK_TOKEN': 'test-token'}):
+            response = self.client.post(
+                '/api/payments/webhooks/mobile-money/?token=test-token',
+                callback,
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.receipt_number, 'TEST123456')
+        self.assertEqual(payment.provider_reference, 'ws_CO_TEST_123')
+        self.assertIsNotNone(payment.date_paid)
+
+    def test_mpesa_callback_rejects_incorrect_amount(self):
+        payment = Payment.objects.create(
+            booking=self.booking,
+            amount='3500.00',
+            method='mpesa_stk',
+            status='processing',
+            provider_reference='ws_CO_TEST_456',
+        )
+
+        callback = {
+            'Body': {
+                'stkCallback': {
+                    'CheckoutRequestID': 'ws_CO_TEST_456',
+                    'ResultCode': 0,
+                    'CallbackMetadata': {
+                        'Item': [
+                            {'Name': 'Amount', 'Value': 3000},
+                            {'Name': 'MpesaReceiptNumber', 'Value': 'WRONG123'},
+                        ]
+                    },
+                }
+            }
+        }
+
+        with patch.dict('os.environ', {'MPESA_CALLBACK_TOKEN': 'test-token'}):
+            response = self.client.post(
+                '/api/payments/webhooks/mobile-money/?token=test-token',
+                callback,
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'processing')
+        self.assertIsNone(payment.receipt_number)
+
+    def test_duplicate_mpesa_callback_preserves_paid_payment(self):
+        payment = Payment.objects.create(
+            booking=self.booking,
+            amount='3500.00',
+            method='mpesa_stk',
+            status='processing',
+            provider_reference='ws_CO_TEST_789',
+        )
+
+        callback = {
+            'Body': {
+                'stkCallback': {
+                    'CheckoutRequestID': 'ws_CO_TEST_789',
+                    'ResultCode': 0,
+                    'CallbackMetadata': {
+                        'Item': [
+                            {'Name': 'Amount', 'Value': 3500},
+                            {'Name': 'MpesaReceiptNumber', 'Value': 'FIRST123'},
+                        ]
+                    },
+                }
+            }
+        }
+
+        with patch.dict('os.environ', {'MPESA_CALLBACK_TOKEN': 'test-token'}):
+            url = '/api/payments/webhooks/mobile-money/?token=test-token'
+
+            first_response = self.client.post(url, callback, format='json')
+            second_response = self.client.post(url, callback, format='json')
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_response.status_code, status.HTTP_200_OK)
+
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'paid')
+        self.assertEqual(payment.receipt_number, 'FIRST123')
+        self.assertEqual(payment.provider_reference, 'ws_CO_TEST_789')
 
     def test_total_includes_configured_tax_and_customer_tip(self):
         BusinessSettings.objects.create(tax_percent='16.00')

@@ -1,6 +1,8 @@
 import base64
 import json
 import os
+import re
+from decimal import Decimal
 from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -21,20 +23,89 @@ def _json_request(url, payload=None, headers=None, method='POST'):
 
 
 def initiate_mpesa_stk(payment):
-    names=['MPESA_CONSUMER_KEY','MPESA_CONSUMER_SECRET','MPESA_SHORTCODE','MPESA_PASSKEY','MPESA_CALLBACK_URL']
-    config={name:os.getenv(name) for name in names}
-    if not all(config.values()): raise GatewayConfigurationError('M-PESA sandbox is not configured.')
-    auth=base64.b64encode(f"{config['MPESA_CONSUMER_KEY']}:{config['MPESA_CONSUMER_SECRET']}".encode()).decode()
-    token=_json_request('https://sandbox.safaricom.co.ke/oauth/v1/generate?grant_type=client_credentials',None,{'Authorization':f'Basic {auth}'},'GET')['access_token']
-    stamp=datetime.now().strftime('%Y%m%d%H%M%S')
-    password=base64.b64encode(f"{config['MPESA_SHORTCODE']}{config['MPESA_PASSKEY']}{stamp}".encode()).decode()
-    phone=payment.phone_number.replace('+','').replace(' ','')
-    if phone.startswith('0'): phone='254'+phone[1:]
-    payload={'BusinessShortCode':config['MPESA_SHORTCODE'],'Password':password,'Timestamp':stamp,
-             'TransactionType':'CustomerBuyGoodsOnline','Amount':int(payment.amount),'PartyA':phone,
-             'PartyB':config['MPESA_SHORTCODE'],'PhoneNumber':phone,'CallBackURL':config['MPESA_CALLBACK_URL'],
-             'AccountReference':f'BOOKING-{payment.booking_id}','TransactionDesc':'Serenity Spa booking'}
-    return _json_request('https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest',payload,{'Authorization':f'Bearer {token}'})
+    names = [
+        'MPESA_CONSUMER_KEY',
+        'MPESA_CONSUMER_SECRET',
+        'MPESA_SHORTCODE',
+        'MPESA_PASSKEY',
+        'MPESA_CALLBACK_URL',
+    ]
+
+    config = {name: os.getenv(name) for name in names}
+
+    if not all(config.values()):
+        raise GatewayConfigurationError(
+            'M-PESA sandbox is not configured.'
+        )
+
+    transaction_type = os.getenv(
+        'MPESA_TRANSACTION_TYPE',
+        'CustomerPayBillOnline'
+    ).strip()
+
+    allowed_types = (
+        'CustomerPayBillOnline',
+        'CustomerBuyGoodsOnline',
+    )
+
+    if transaction_type not in allowed_types:
+        raise GatewayConfigurationError(
+            'Invalid M-PESA transaction type.'
+        )
+
+    auth = base64.b64encode(
+        f"{config['MPESA_CONSUMER_KEY']}:{config['MPESA_CONSUMER_SECRET']}".encode()
+    ).decode()
+
+    token = _json_request(
+        'https://sandbox.safaricom.co.ke/oauth/v1/generate?grant_type=client_credentials',
+        None,
+        {'Authorization': f'Basic {auth}'},
+        'GET'
+    )['access_token']
+
+    stamp = datetime.now().strftime('%Y%m%d%H%M%S')
+
+    password = base64.b64encode(
+        f"{config['MPESA_SHORTCODE']}{config['MPESA_PASSKEY']}{stamp}".encode()
+    ).decode()
+
+    phone = re.sub(r'[\s+\-()]', '', payment.phone_number or '')
+
+    if phone.startswith('0'):
+     phone = '254' + phone[1:]
+
+    if not re.fullmatch(r'254[17]\d{8}', phone):
+     raise GatewayConfigurationError(
+        'Enter a valid Kenyan M-PESA phone number.'
+    )
+    amount = Decimal(str(payment.amount))
+
+    if amount <= 0 or amount != amount.to_integral_value():
+     raise GatewayConfigurationError(
+        'M-PESA STK payments must be whole KSh amounts. '
+        'Please adjust the payment amount before continuing.'
+    ) 
+
+    payload = {
+        'BusinessShortCode': config['MPESA_SHORTCODE'],
+        'Password': password,
+        'Timestamp': stamp,
+        'TransactionType': transaction_type,
+        'Amount': int(amount),
+        'PartyA': phone,
+        'PartyB': config['MPESA_SHORTCODE'],
+        'PhoneNumber': phone,
+        'CallBackURL': config['MPESA_CALLBACK_URL'],
+        'AccountReference': f'BOOKING-{payment.booking_id}',
+        'TransactionDesc': 'Serenity Spa booking',
+    }
+
+    return _json_request(
+        'https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest',
+        payload,
+        {'Authorization': f'Bearer {token}'}
+    )
 
 
 def initiate_flutterwave(payment, email):
