@@ -120,7 +120,8 @@
 .public-services label:hover, .public-services label.selected, .public-services label:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .public-services label.selected, .slot-picker label.selected { background: var(--surface); }
 .public-services input { position: absolute; top: 16px; right: 14px; accent-color: var(--accent); }
-.public-services img { display: block; width: 100%; height: 155px; object-fit: cover; }
+.public-services img, .public-service-photo-fallback { display: block; width: 100%; height: 155px; object-fit: cover; }
+.public-service-photo-fallback { background: var(--hero-image) var(--hero-position) / cover; }
 .public-services b, .public-services small { display: block; }
 .public-services small { color: var(--accent); font-weight: 650; margin: 7px 0; }
 .public-services p, .booking-preparation, .slot-location { color: #574f49; font-size: 14px; line-height: 1.5; }
