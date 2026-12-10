@@ -15,7 +15,7 @@
   .sidebar {
     height: auto;
     padding: 0;
-    z-index: 10;
+    z-index: 30;
     box-shadow: 0 2px 10px rgba(8, 46, 37, .16);
   }
   .sidebar-header {
