@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Routes, Route, NavLink, Navigate, Link } from "react-router-dom";
+import React, { useEffect, useRef, useState } from "react";
+import { Routes, Route, NavLink, Navigate, Link, useLocation } from "react-router-dom";
 import { getCurrentUser, getServices } from "../api/api";
 import { formatMoney, useBusiness } from "../context/BusinessContext";
 import Services from "./Services";
@@ -24,6 +24,71 @@ const links = {
   client: [["services", "✦", "Services"], ["book", "◫", "Book a Service"], ["bookings", "▤", "My Appointments"], ["payments", "▭", "Payments"]],
 };
 
+function DashboardNavigation({ business, user, onLogout }) {
+  const [open, setOpen] = useState(false);
+  const sidebarRef = useRef(null);
+  const toggleRef = useRef(null);
+  const { pathname, key } = useLocation();
+  const navItems = links[user.role] || links.client;
+  const currentPath = pathname.split("/")[2];
+  const currentPage = navItems.find(([path]) => path === currentPath)?.[2]
+    || (currentPath === "receipts" ? "Receipt" : "Overview");
+
+  useEffect(() => setOpen(false), [key]);
+  useEffect(() => {
+    if (!open) return;
+    const dismissOutside = event => {
+      if (!sidebarRef.current?.contains(event.target)) setOpen(false);
+    };
+    const dismissWithEscape = event => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        toggleRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("keydown", dismissWithEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("keydown", dismissWithEscape);
+    };
+  }, [open]);
+
+  const choosePage = () => {
+    if (open) toggleRef.current?.focus();
+    setOpen(false);
+  };
+
+  return <aside className="sidebar" ref={sidebarRef}>
+    <div className="sidebar-header">
+      <div className="brand">
+        {business.logo_url ? <img src={business.logo_url} alt=""/> : <span aria-hidden="true">♢</span>}
+        <div className="brand-copy">
+          <strong>{business.name}</strong>
+          <small>{business.tagline}</small>
+          <span className="mobile-current-page">{currentPage}</span>
+        </div>
+      </div>
+      <button type="button" className="mobile-menu-toggle" ref={toggleRef}
+        aria-expanded={open} aria-controls="dashboard-navigation" onClick={() => setOpen(value => !value)}>
+        <span className="mobile-menu-icon" aria-hidden="true">{open ? "×" : "☰"}</span>
+        Menu
+      </button>
+    </div>
+    <div className={`sidebar-menu${open ? " is-open" : ""}`} id="dashboard-navigation">
+      <div className="role-chip">{user.role.replaceAll("_", " ")}</div>
+      <nav className="side-nav" aria-label="Dashboard">
+        <NavLink to="/dashboard" end onClick={choosePage}><span aria-hidden="true">⌂</span>Overview</NavLink>
+        {navItems.map(([path, icon, label]) => <NavLink key={path} to={`/dashboard/${path}`} onClick={choosePage}>
+          <span aria-hidden="true">{icon}</span>{label}
+        </NavLink>)}
+      </nav>
+      <button type="button" className="logout" onClick={onLogout}>↪ Logout</button>
+    </div>
+    <p className="sidebar-quote">“A calmer guest.<br/>A clearer day.”</p>
+  </aside>;
+}
+
 export default function Dashboard() {
   const { business } = useBusiness();
   const [user, setUser] = useState(null);
@@ -31,18 +96,12 @@ export default function Dashboard() {
   useEffect(() => { getCurrentUser().then(response => setUser(response.data)).catch(() => setError("Your account could not be loaded.")); }, []);
   const logout = () => { localStorage.clear(); window.location.href = "/login"; };
   if (!user) return <div className="dashboard-loading">{error || "Preparing your workspace…"}</div>;
-  const navItems = links[user.role] || links.client;
   const displayName = user.first_name || user.username;
   const canOperate = ["owner", "manager", "admin", "receptionist"].includes(user.role) || user.is_staff;
   const canManage = ["owner", "manager", "admin"].includes(user.role) || user.is_staff;
 
   return <div className="app-shell">
-    <aside className="sidebar">
-      <div className="brand">{business.logo_url ? <img src={business.logo_url} alt=""/> : <span>♢</span>}<strong>{business.name}</strong><small>{business.tagline}</small></div>
-      <div className="role-chip">{user.role.replaceAll("_", " ")}</div>
-      <nav className="side-nav"><NavLink to="/dashboard" end>⌂ Overview</NavLink>{navItems.map(([path, icon, label]) => <NavLink key={path} to={`/dashboard/${path}`}>{icon} {label}</NavLink>)}</nav>
-      <button className="logout" onClick={logout}>↪ Logout</button><p className="sidebar-quote">“A calmer guest.<br/>A clearer day.”</p>
-    </aside>
+    <DashboardNavigation business={business} user={user} onLogout={logout}/>
     <main className="main-area"><header className="topbar"><span>{canOperate ? "Today's priorities, appointments and revenue" : "Your wellness, beautifully organized"}</span><b>{displayName} · {user.role} ◌</b></header>
       <Routes>
         <Route index element={<Home user={user} business={business}/>}/>
