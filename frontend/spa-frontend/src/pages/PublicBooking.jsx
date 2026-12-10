@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { apiErrorMessage, createBooking, createVisit, getServices, login, register, setAuthToken } from "../api/api";
 import BookingSlots from "../components/BookingSlots";
-import ServicePhoto from "../components/ServicePhoto";
+import BookingServicePhoto from "../components/BookingServicePhoto";
 import { itemQuote, ServiceOptions } from "../components/ServiceOptions";
 import { bookingLink, departmentEntries, departments } from "../departments";
 import { formatMoney, useBusiness } from "../context/BusinessContext";
@@ -143,12 +143,14 @@ function DepartmentBooking({ department, setToken }) {
           {services && !catalogue.length && !error && <p>Online bookings for this department are coming soon.</p>}
           <div className="public-services">
             {catalogue.map(service => <label className={chosen?.id === service.id ? "selected" : ""} key={service.id}>
-              <input type="radio" name="service" value={service.id} checked={chosen?.id === service.id}
-                onChange={event => { setServiceId(event.target.value); setSlot(null); setSelection([]); setError(""); }}/>
-              {service.image_url && <ServicePhoto url={service.image_url}
-                fallback={<span aria-hidden="true" className="public-service-photo-fallback"/>}/>}
-              <div><b>{service.name}</b><small>{service.duration} min · {formatMoney(service.price, business.currency)}</small>
-                <p>{service.description}</p></div>
+              <BookingServicePhoto service={service} department={department}/>
+              <div className="public-service-details">
+                <input type="radio" name="service" value={service.id} checked={chosen?.id === service.id}
+                  onChange={event => { setServiceId(event.target.value); setSlot(null); setSelection([]); setError(""); }}/>
+                <b>{service.name}</b>
+                <small>{service.duration} min · {formatMoney(service.price, business.currency)}</small>
+                <p>{service.description}</p>
+              </div>
             </label>)}
           </div>
         </section>
