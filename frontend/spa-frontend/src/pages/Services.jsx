@@ -4,6 +4,7 @@ import { apiErrorMessage, createService, deleteService, getLocations, getService
 import { formatMoney, useBusiness } from "../context/BusinessContext";
 import { bookingLink, departmentEntries, departments } from "../departments";
 import { ServiceOptionsEditor, ServiceStagesEditor } from "../components/ServiceConfiguration";
+import ServicePhoto from "../components/ServicePhoto";
 import "./Services.css";
 
 const emptyForm = { name: "", description: "", duration: 60, price: "", cleanup_buffer: 15, deposit_percent: 30, preparation: "", aftercare: "", department: "spa", image_url: "", location: null, required_skills: [], stages: [] };
@@ -83,7 +84,7 @@ export default function Services({ user }) {
         <option value="">No fixed location</option>
         {options.locations.filter(location => location.is_active).map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
       </select></label>
-      <label className="wide">Service photo URL<input type="url" value={form.image_url} onChange={event => setForm({ ...form, image_url: event.target.value })}/></label>
+      <label className="wide">Service photo URL<input type="url" value={form.image_url} onChange={event => setForm({ ...form, image_url: event.target.value })}/><small>Paste a direct image URL or a Pexels photo page link.</small></label>
       {options.skills.length > 0 && <label className="wide">Required skills (optional)<select multiple value={form.required_skills.map(String)}
         onChange={event => setForm({ ...form, required_skills: Array.from(event.target.selectedOptions, option => Number(option.value)) })}>
         {options.skills.map(skill => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
@@ -93,8 +94,9 @@ export default function Services({ user }) {
       </div><div className="editor-actions"><button type="button" onClick={reset}>Cancel</button><button className="submit-button" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create service"}</button></div></form>}
     {canManage && showForm && editing && services.some(service => service.id === editing) &&
       <ServiceOptionsEditor key={editing} service={services.find(service => service.id === editing)} currency={business.currency} onSaved={load}/>}
-    <div className="treatment-grid">{shown.map((service, index) => <article className="treatment-card" key={service.id}>{service.image_url ? <img className="treatment-photo service-photo" src={service.image_url} alt="" loading="lazy"/>
-      : <div className={`treatment-photo ${service.department === "spa" ? `photo-${index % 3}` : `catalogue-photo-${service.department}`}`} aria-hidden="true"/>}<div className="treatment-body"><span className="eyebrow">{departments[service.department]?.label}</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={bookingLink(service.department, service.id)}><span>Book this service</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><button onClick={() => remove(service)}>Archive</button></div>}</div></article>)}</div>
+    <div className="treatment-grid">{shown.map((service, index) => <article className="treatment-card" key={service.id}><div className={`treatment-photo ${service.department === "spa" ? `photo-${index % 3}` : `catalogue-photo-${service.department}`}`} aria-hidden="true">
+      <ServicePhoto url={service.image_url} className="service-photo"/>
+    </div><div className="treatment-body"><span className="eyebrow">{departments[service.department]?.label}</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={bookingLink(service.department, service.id)}><span>Book this service</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><button onClick={() => remove(service)}>Archive</button></div>}</div></article>)}</div>
     {shown.length === 0 && !error && <div className="panel empty">No bookable services in this department yet.</div>}
   </div>;
 }
