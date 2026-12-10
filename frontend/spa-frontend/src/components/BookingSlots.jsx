@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { getBookingSlots } from "../api/api";
+import { useBusiness } from "../context/BusinessContext";
 
 const empty = { today: "", practitioners: [], slots: [], location: null };
 
-export default function BookingSlots({ service, staffLabel, manualTime = false, optionKeys = "", visitDate = "", onChange }) {
+export default function BookingSlots({ service, staffLabel, optionKeys = "", visitDate = "", onChange }) {
+  const { business } = useBusiness();
   const [date, setDate] = useState(visitDate);
   const [practitioner, setPractitioner] = useState("");
   const [picked, setPicked] = useState("");
@@ -67,9 +69,13 @@ export default function BookingSlots({ service, staffLabel, manualTime = false, 
         {slot.time}
       </label>)}
     </fieldset> : <p>No times available on this date. Try another day or choose First available.</p>)}
-    {manualTime && date && practitioner && !pending && !error && !byTime.length && <label className="manual-slot">
-      Request a time
-      <input type="time" value={picked} onChange={event => pick(event.target.value, Number(practitioner))} required/>
-    </label>}
+    {!pending && !error && (!slots.practitioners.length || (date && !byTime.length)) && (
+      <p role="status">{!slots.practitioners.length && "Online booking has no assigned team member for this service yet. "}
+        {business.whatsapp_number ? <a href={`https://wa.me/${business.whatsapp_number.replace(/[^0-9]/g, "").replace(/^0/, "254")}`}>Contact reception on WhatsApp</a>
+          : business.phone ? <a href={`tel:${business.phone.replace(/[^+0-9]/g, "")}`}>Call reception</a>
+            : business.email ? <a href={`mailto:${business.email}`}>Email reception</a>
+              : "Please contact reception directly for availability."}
+      </p>
+    )}
   </>;
 }

@@ -11,6 +11,7 @@ from .models import (
     Availability,
     BarberWalkIn,
     Department,
+    IntakeForm,
     Booking,
     BusinessSettings,
     Location,
@@ -33,6 +34,8 @@ class BookingSecurityTests(APITestCase):
         self.therapist = User.objects.create_user(username='therapist', password='pass', role='therapist')
         self.service = Service.objects.create(name='Massage', description='MVP service', duration=60, price='50.00')
         self.tomorrow = timezone.localdate() + timedelta(days=1)
+        Availability.objects.create(staff=self.therapist, weekday=self.tomorrow.weekday(),
+                                    start_time=time(9), end_time=time(17))
         self.url = '/api/bookings/'
 
     def payload(self, **overrides):
@@ -370,6 +373,8 @@ class OperationsMVPTests(APITestCase):
         second_practitioner = User.objects.create_user(
             username='room-practitioner', password='pass', role='practitioner'
         )
+        Availability.objects.create(staff=second_practitioner, weekday=self.booking.date.weekday(),
+                                    start_time=time(9), end_time=time(17), location=self.location)
         self.service.location = self.location
         self.service.save(update_fields=['location'])
         self.client.force_authenticate(self.client_user)
@@ -689,3 +694,102 @@ class ReleaseWorkflowTests(APITestCase):
             self.assertEqual(busy.status_code, 400)
         self.assertEqual(BarberWalkIn.objects.filter(status='waiting').count(), 1)
         self.assertEqual(Booking.objects.count(), 1)
+
+
+class PilotWorkflowTests(APITestCase):
+    def setUp(self):
+        self.client_user = User.objects.create_user(username='pilot-guest', role='client')
+        self.other = User.objects.create_user(username='pilot-other', role='client')
+        self.desk = User.objects.create_user(username='pilot-desk', role='receptionist')
+        self.manager = User.objects.create_user(username='pilot-manager', role='manager')
+        self.artist = User.objects.create_user(username='pilot-artist', role='practitioner')
+        self.service = Service.objects.create(name='Pilot styling', department='salon', duration=45, price='2000')
+        StaffProfile.objects.create(user=self.artist, departments=['salon'])
+        self.day = timezone.localdate(timezone=ZoneInfo('Africa/Nairobi')) + timedelta(days=4)
+        Availability.objects.create(staff=self.artist, weekday=self.day.weekday(), start_time=time(9), end_time=time(17))
+        self.visit = Visit.objects.create()
+        self.booking = Booking.objects.create(visit=self.visit, client=self.client_user, therapist=self.artist,
+                                              service=self.service, date=self.day, time=time(10), status='confirmed')
+        self.sibling = Booking.objects.create(visit=self.visit, client=self.client_user, therapist=self.artist,
+                                               service=self.service, date=self.day, time=time(11), status='confirmed')
+        self.reminder = Reminder.objects.create(booking=self.booking, channel='whatsapp', kind='reminder',
+                                                scheduled_for=timezone.now(), status='scheduled')
+
+    def test_private_records_are_scoped_to_owner_or_assigned_staff(self):
+        private = IntakeForm.objects.create(client=self.client_user, booking=self.booking, responses={'test': 'private'})
+        for actor, count in ((self.other, 0), (self.desk, 0), (self.client_user, 1), (self.artist, 1), (self.manager, 1)):
+            self.client.force_authenticate(actor)
+            self.assertEqual(len(self.client.get('/api/intake-forms/').data), count)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(f'/api/intake-forms/{private.pk}/').status_code, 404)
+        self.assertEqual(self.client.get('/api/reminders/').status_code, 403)
+        self.assertEqual(self.client.get('/api/time-off/').status_code, 403)
+        self.assertEqual(self.client.get('/api/staff-profiles/').status_code, 403)
+
+    def test_reschedule_preserves_visit_deposit_and_rejects_conflicts_atomically(self):
+        payment = Payment.objects.create(booking=self.booking, status='paid', amount='500', payment_type='deposit')
+        self.client.force_authenticate(self.desk)
+        path = f'/api/bookings/{self.booking.pk}/reschedule/'
+        self.assertEqual(self.client.post(path, {'date': self.day, 'time': '16:30'}).status_code, 400)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.time, time(10))
+        moved = self.client.post(path, {'date': self.day, 'time': '11:00'})
+        self.assertEqual(moved.status_code, 200, moved.data)
+        self.sibling.refresh_from_db()
+        self.reminder.refresh_from_db()
+        self.assertEqual(self.sibling.time, time(12))
+        self.assertEqual(payment.booking_id, self.booking.pk)
+        self.assertEqual(self.reminder.status, 'scheduled')
+        self.assertEqual(timezone.localtime(self.reminder.scheduled_for, ZoneInfo('Africa/Nairobi')).time(), time(11))
+
+    def test_invalid_transition_and_whole_visit_cancel(self):
+        path = f'/api/bookings/{self.booking.pk}/status/'
+        self.client.force_authenticate(self.desk)
+        self.assertEqual(self.client.patch(path, {'status': 'completed'}).status_code, 400)
+        self.assertEqual(self.client.patch(path, {'status': 'no_show'}).status_code, 400)
+        self.assertEqual(self.client.patch(path, {'status': 'cancelled', 'cancel_visit': True}).status_code, 200)
+        self.sibling.refresh_from_db()
+        self.reminder.refresh_from_db()
+        self.assertEqual(self.sibling.status, 'cancelled')
+        self.assertEqual(self.reminder.status, 'cancelled')
+
+    def test_manual_rejection_and_full_refund_have_distinct_permissions(self):
+        payment = Payment.objects.create(booking=self.booking, method='mpesa_till', status='pending', amount='500')
+        url = f'/api/payments/{payment.pk}/review/'
+        self.client.force_authenticate(self.desk)
+        self.assertEqual(self.client.post(url, {'action': 'reject', 'reason': 'Wrong Till code'}).status_code, 200)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'failed')
+        self.assertEqual(self.client.post('/api/payments/', {'booking': self.booking.pk, 'method': 'cash'}).status_code, 201)
+        payment.status = 'paid'
+        payment.save(update_fields=['status'])
+        payload = {'action': 'refund', 'reason': 'Guest requested refund', 'reference': 'TEST-REF'}
+        self.assertEqual(self.client.post(url, payload).status_code, 403)
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(self.client.post(url, payload).status_code, 200)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, 'refunded')
+        self.assertEqual(payment.refund_reference, 'TEST-REF')
+
+    def test_salon_quote_acceptance_is_scoped(self):
+        self.booking.status = 'completed'
+        self.booking.save(update_fields=['status'])
+        url = f'/api/bookings/{self.booking.pk}/salon-quote/'
+        self.client.force_authenticate(self.desk)
+        self.assertEqual(self.client.post(url, {'description': 'Toner and styling', 'amount': '3000.00'}).status_code, 200)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.post(url, {'decision': 'accepted'}).status_code, 403)
+        self.client.force_authenticate(self.client_user)
+        self.assertEqual(self.client.post(url, {'decision': 'accepted'}).data['status'], 'accepted')
+
+    def test_report_dates_export_and_utilization(self):
+        self.client.force_authenticate(self.manager)
+        params = {'start': self.day, 'end': self.day, 'department': 'salon', 'staff': self.artist.pk}
+        report = self.client.get('/api/reports/dashboard/', params)
+        self.assertEqual(report.status_code, 200, report.data)
+        self.assertEqual(report.data['scheduled_minutes'], 480)
+        self.assertEqual(report.data['booked_minutes'], 90)
+        self.assertEqual(report.data['staff_utilization'], 18.8)
+        csv = self.client.get('/api/reports/dashboard/', {**params, 'download': 'true'})
+        self.assertContains(csv, 'Hair Salon')
+        self.assertContains(csv, 'Scheduled staff minutes,480')

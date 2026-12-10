@@ -100,6 +100,9 @@ export default function WalkIns() {
       <section className="panel"><h2>Waiting ({waiting.length})</h2>
         {waiting.length ? <ol className="record-list">{waiting.map(entry => <li key={entry.id}>
           <article><div><b>{entry.client_name}</b><span>{entry.service_name} · {entry.preferred_barber_name || "Any available barber"}</span>
+            <span>{entry.estimated_wait_minutes === 0 ? "Barber available now"
+              : entry.estimated_wait_minutes != null ? `Estimated wait · about ${entry.estimated_wait_minutes} min`
+                : "No reliable estimate yet"}</span>
             <span>Waiting {Math.max(0, Math.floor((Date.now() - Date.parse(entry.joined_at)) / 60000))} min</span></div>
             <div><button disabled={working === entry.id} onClick={() => act(entry, "seat")}>Seat now</button>
               <button disabled={working === entry.id} onClick={() => act(entry, "cancel")}>Remove</button></div></article>

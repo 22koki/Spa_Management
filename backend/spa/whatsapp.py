@@ -25,7 +25,9 @@ def normalize_phone(value):
 def send_appointment_reminder(reminder):
     token = os.getenv('WHATSAPP_ACCESS_TOKEN', '')
     phone_number_id = os.getenv('WHATSAPP_PHONE_NUMBER_ID', '')
-    template_name = os.getenv('WHATSAPP_TEMPLATE_NAME', '')
+    template_name = os.getenv(
+        'WHATSAPP_CONFIRMATION_TEMPLATE_NAME' if reminder.kind == 'confirmation' else 'WHATSAPP_TEMPLATE_NAME', ''
+    )
     graph_version = os.getenv('WHATSAPP_GRAPH_VERSION', 'v26.0')
     if not all((token, phone_number_id, template_name)):
         raise WhatsAppConfigurationError(

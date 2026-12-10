@@ -44,6 +44,14 @@ To set up a department:
 
 The demo command includes sample menus and scheduled staff for all four departments. Booking-page photography includes [Barber Shop](https://www.pexels.com/photo/1813272/), [Nail Parlour](https://www.pexels.com/photo/pink-manicure-939836/) and [Hair Salon](https://www.pexels.com/photo/woman-with-black-braided-hair-8422334/) photos from Pexels.
 
+## Pilot setup
+
+- Add real staff accounts, department and skill assignments, working hours, and chairs or rooms. In **Services**, use **Preview times** to confirm that each published service can be booked. Online booking requires a configured shift.
+- Set the reception contact and the M-PESA Till number in **Business settings**. The existing STK integration continues to use the provider callback. Reception can reject an incorrect manual payment. Management records a full refund after issuing it through the original payment channel.
+- In **Appointments**, use **Calendar** for day/week views. **Move** retains the original booking, services and deposit. The chosen time is checked against staff, breaks and resources.
+- In **Today**, use dates, department and staff filters and export the report as CSV.
+- Configure the WhatsApp template and reminder job before enabling automatic delivery. Set `WHATSAPP_CONFIRMATION_TEMPLATE_NAME` to an approved confirmation template with the same four fields if automatic confirmations are needed.
+
 ## Technology
 
 - Backend: Python 3.10+, Django 5.2, Django REST Framework, Simple JWT

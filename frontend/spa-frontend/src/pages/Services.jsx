@@ -5,6 +5,7 @@ import { formatMoney, useBusiness } from "../context/BusinessContext";
 import { bookingLink, departmentEntries, departments } from "../departments";
 import { ServiceOptionsEditor, ServiceStagesEditor } from "../components/ServiceConfiguration";
 import ServicePhoto from "../components/ServicePhoto";
+import BookingSlots from "../components/BookingSlots";
 import "./Services.css";
 
 const emptyForm = { name: "", description: "", duration: 60, price: "", cleanup_buffer: 15, deposit_percent: 30, preparation: "", aftercare: "", department: "spa", image_url: "", location: null, required_skills: [], stages: [] };
@@ -12,17 +13,19 @@ const emptyForm = { name: "", description: "", duration: 60, price: "", cleanup_
 export default function Services({ user }) {
   const { business } = useBusiness();
   const [services, setServices] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [department, setDepartment] = useState("");
   const [options, setOptions] = useState({ locations: [], skills: [] });
   const [error, setError] = useState("");
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const canManage = user?.is_staff || ["owner", "manager", "admin"].includes(user?.role);
   const isClient = user?.role === "client";
 
-  const load = () => getServices().then(response => setServices(response.data)).catch(() => setError("We couldn't load the treatment menu right now."));
+  const load = () => getServices().then(response => setServices(response.data)).catch(() => setError("We couldn't load the treatment menu right now.")).finally(() => setLoading(false));
   useEffect(() => { load(); }, []);
   useEffect(() => {
     if (!canManage) return;
@@ -94,9 +97,16 @@ export default function Services({ user }) {
       </div><div className="editor-actions"><button type="button" onClick={reset}>Cancel</button><button className="submit-button" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create service"}</button></div></form>}
     {canManage && showForm && editing && services.some(service => service.id === editing) &&
       <ServiceOptionsEditor key={editing} service={services.find(service => service.id === editing)} currency={business.currency} onSaved={load}/>}
+    {preview && <section className="panel service-editor" id="availability-preview">
+      <h2>Availability preview for {preview.name}</h2>
+      <p>Choose a day to see the same slots customers can book. Add staff assignments and shifts under Team &amp; Resources.</p>
+      <BookingSlots key={preview.id} service={preview.id} staffLabel={departments[preview.department]?.staff || "Team member"} onChange={() => {}}/>
+      <button type="button" onClick={() => setPreview(null)}>Close preview</button>
+    </section>}
     <div className="treatment-grid">{shown.map((service, index) => <article className="treatment-card" key={service.id}><div className={`treatment-photo ${service.department === "spa" ? `photo-${index % 3}` : `catalogue-photo-${service.department}`}`} aria-hidden="true">
       <ServicePhoto url={service.image_url} className="service-photo"/>
-    </div><div className="treatment-body"><span className="eyebrow">{departments[service.department]?.label}</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={bookingLink(service.department, service.id)}><span>Book this service</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><button onClick={() => remove(service)}>Archive</button></div>}</div></article>)}</div>
-    {shown.length === 0 && !error && <div className="panel empty">No bookable services in this department yet.</div>}
+    </div><div className="treatment-body"><span className="eyebrow">{departments[service.department]?.label}</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={bookingLink(service.department, service.id)}><span>Book this service</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><a href="#availability-preview" onClick={() => setPreview(service)}>Preview times</a><button onClick={() => remove(service)}>Archive</button></div>}</div></article>)}</div>
+    {loading && <p role="status">Loading services…</p>}
+    {!loading && shown.length === 0 && !error && <div className="panel empty">No bookable services in this department yet.</div>}
   </div>;
 }

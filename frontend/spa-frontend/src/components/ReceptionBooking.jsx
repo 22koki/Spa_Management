@@ -93,7 +93,7 @@ export default function ReceptionBooking({ onBooked }) {
       }}/>
       <BookingSlots key={`${service}-${requestKey}-${selection.join(",")}-${items[0]?.payload.date || ""}`}
         service={service} staffLabel={departments[department].staff} optionKeys={selection.join(",")}
-        visitDate={items[0]?.payload.date} manualTime={department === "spa"} onChange={setSlot}/>
+        visitDate={items[0]?.payload.date} onChange={setSlot}/>
       <div className="public-fields booking-notes"><label className="full">Appointment notes
         <textarea value={notes} onChange={event => setNotes(event.target.value)}/>
       </label></div>

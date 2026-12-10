@@ -96,9 +96,13 @@ export const confirmPayment = (id, providerReference = "") =>
 
 // --- Therapists ---
 export const getTherapists = () => api.get("/users/therapists/");
-export const getDashboardReport = () => api.get("/reports/dashboard/");
-export const updateBookingStatus = (id, status, reason = "") =>
-  api.patch(`/bookings/${id}/status/`, { status, reason });
+export const getDashboardReport = filters => api.get("/reports/dashboard/", { params: filters });
+export const updateBookingStatus = (id, status, reason = "", cancelVisit = false) =>
+  api.patch(`/bookings/${id}/status/`, { status, reason, cancel_visit: cancelVisit });
+export const rescheduleBooking = (id, date, time) => api.post(`/bookings/${id}/reschedule/`, { date, time });
+export const updateSalonQuote = (id, data) => api.post(`/bookings/${id}/salon-quote/`, data);
+export const reviewPayment = (id, action, reason, reference) =>
+  api.post(`/payments/${id}/review/`, { action, reason, reference });
 export const getLocations = () => api.get("/locations/");
 export const createLocation = (data) => api.post("/locations/", data);
 export const getSkills = () => api.get("/skills/");

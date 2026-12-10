@@ -5,7 +5,7 @@ import "./BusinessSettings.css";
 
 const fields = [
   ["name", "Business name"], ["tagline", "Tagline"], ["email", "Business email"],
-  ["phone", "Phone number"], ["whatsapp_number", "WhatsApp number"], ["address", "Address"],
+  ["phone", "Phone number"], ["whatsapp_number", "WhatsApp number"], ["mpesa_till_number", "M-PESA Till number"], ["address", "Address"],
   ["currency", "Currency"], ["timezone", "Timezone"], ["cancellation_hours", "Cancellation notice (hours)"],
   ["no_show_fee_percent", "No-show fee (%)"], ["tax_percent", "Tax (%)"], ["logo_url", "Logo image URL"],
   ["hero_image_url", "Hero image URL"],
