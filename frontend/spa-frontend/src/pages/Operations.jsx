@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getDashboardReport, getBookings, updateBookingStatus } from "../api/api";
 import { formatMoney, useBusiness } from "../context/BusinessContext";
+import { bookingLink, departments } from "../departments";
+import { Link } from "react-router-dom";
 import "./Operations.css";
 
 const attentionCopy = {
@@ -83,11 +85,19 @@ export default function Operations() {
   ];
 
   return <div className="ops-page">
-    <header className="ops-head"><div><span>TODAY · SPA OPERATIONS</span><h1>What needs attention</h1><p>Act on the work that protects revenue and guest trust.</p></div><div className="refresh-wrap"><button disabled={loading} onClick={load}>{loading ? "Refreshing…" : "Refresh"}</button>{lastUpdated && <small>Updated {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small>}</div></header>
+    <header className="ops-head"><div><span>TODAY · BUSINESS OPERATIONS</span><h1>What needs attention</h1><p>Act on the work that protects revenue and guest trust.</p></div><div className="refresh-wrap"><button disabled={loading} onClick={load}>{loading ? "Refreshing…" : "Refresh"}</button>{lastUpdated && <small>Updated {lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small>}</div></header>
     {error && <div className="ops-error">{error}<button onClick={() => setError("")} aria-label="Dismiss">×</button></div>}
     <section className="metric-row"><Metric label="Daily sales" value={formatMoney(report?.sales, business.currency)}/><Metric label="Appointments" value={report?.appointments ?? "—"}/><Metric label="Utilization" value={report ? `${report.staff_utilization}%` : "—"}/><Metric label="No-shows" value={report?.no_shows ?? "—"}/></section>
+    {report?.departments && <section className="ops-panel department-overview">
+      <h2>Departments today</h2>
+      <div className="metric-row">{report.departments.map(department => <article className="metric" key={department.id}>
+        <Link to={bookingLink(department.id)}>{department.label}</Link>
+        <strong>{formatMoney(department.sales, business.currency)}</strong>
+        <span>{department.appointments} {department.appointments === 1 ? "appointment" : "appointments"}</span>
+      </article>)}</div>
+    </section>}
     <section className="attention-grid">{(report?.attention || fallbacks).map((item, index) => <button type="button" className={`attention-card tone-${index} ${focus === item.kind ? "active" : ""}`} onClick={() => openAttention(item.kind)} key={item.kind}><b>{item.count}</b><div><h3>{item.label}</h3><p>{attentionCopy[item.kind] || "Open the relevant appointments"}</p></div><span aria-hidden="true">→</span></button>)}</section>
-    <section className="ops-panel" ref={appointmentsRef}><div className="panel-title"><div><span>LIVE WORKFLOW</span><h2>{focus ? attentionTitle(focus) : "Appointments"}</h2></div><div>{focus && <button className="clear-focus" onClick={() => setFocus(null)}>Show all</button>}<small>booked → confirmed → arrived → completed</small></div></div><div className="appointment-list">{focusedBookings.length ? focusedBookings.slice(0, 12).map(booking => <article key={booking.id}><div><b>{booking.time?.slice(0, 5)}</b><small>{booking.date}</small></div><div className="appointment-main"><strong>{booking.client_name}</strong><span>{booking.service_name} · {booking.therapist_name}</span></div><em className={`booking-status ${booking.status}`}>{booking.status.replaceAll("_", " ")}</em><div className="status-actions"><button className="whatsapp-action" disabled={!booking.client_phone} title={booking.client_phone ? "Open a pre-filled WhatsApp reminder" : "No WhatsApp number saved"} onClick={() => sendWhatsAppReminder(booking)}>WhatsApp</button>{["confirmed", "arrived", "completed", "no_show"].map(status => <button disabled={booking.status === status} onClick={() => move(booking.id, status)} key={status}>{status.replaceAll("_", " ")}</button>)}</div></article>) : <p className="empty">No appointments need this action right now.</p>}</div></section>
+    <section className="ops-panel" ref={appointmentsRef}><div className="panel-title"><div><span>LIVE WORKFLOW</span><h2>{focus ? attentionTitle(focus) : "Appointments"}</h2></div><div>{focus && <button className="clear-focus" onClick={() => setFocus(null)}>Show all</button>}<small>booked → confirmed → arrived → completed</small></div></div><div className="appointment-list">{focusedBookings.length ? focusedBookings.slice(0, 12).map(booking => <article key={booking.id}><div><b>{booking.time?.slice(0, 5)}</b><small>{booking.date}</small></div><div className="appointment-main"><strong>{booking.client_name}</strong><span>{departments[booking.department]?.label} · {booking.service_name} · {booking.therapist_name}</span></div><em className={`booking-status ${booking.status}`}>{booking.status.replaceAll("_", " ")}</em><div className="status-actions"><button className="whatsapp-action" disabled={!booking.client_phone} title={booking.client_phone ? "Open a pre-filled WhatsApp reminder" : "No WhatsApp number saved"} onClick={() => sendWhatsAppReminder(booking)}>WhatsApp</button>{["confirmed", "arrived", "completed", "no_show"].map(status => <button disabled={booking.status === status} onClick={() => move(booking.id, status)} key={status}>{status.replaceAll("_", " ")}</button>)}</div></article>) : <p className="empty">No appointments need this action right now.</p>}</div></section>
     <section className="mvp-grid"><Info title="Staff & resources" lines={["Availability, breaks and time off", "Skills and certification matching", "Room and equipment conflict protection"]}/><Info title="Client safety" lines={["Preferences and visit history", "Allergies and contraindications", "Consent forms and private notes"]}/><Info title="Revenue controls" lines={["Deposits or full payment", "Discounts, taxes, tips and receipts", "Audit trail and daily reporting"]}/></section>
   </div>;
 }

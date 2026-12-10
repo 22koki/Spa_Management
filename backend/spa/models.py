@@ -49,7 +49,15 @@ class Location(models.Model):
     is_active = models.BooleanField(default=True)
     def __str__(self): return self.name
 
+class Department(models.TextChoices):
+    SPA = 'spa', 'Spa'
+    BARBER = 'barber', 'Barber Shop'
+    NAILS = 'nails', 'Nail Parlour'
+    SALON = 'salon', 'Hair Salon'
+
+
 class Room(models.Model):
+    department = models.CharField(max_length=12, choices=Department.choices, default=Department.SPA)
     location = models.ForeignKey(Location, on_delete=models.CASCADE, related_name='rooms')
     name = models.CharField(max_length=100)
     equipment = models.TextField(blank=True)
@@ -65,6 +73,10 @@ class Skill(models.Model):
 
 # Services
 class Service(models.Model):
+    department = models.CharField(max_length=12, choices=Department.choices, default=Department.SPA)
+    image_url = models.URLField(blank=True)
+    stages = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
     name = models.CharField(max_length=100)
     description = models.TextField()
     duration = models.IntegerField(help_text="Duration in minutes")
@@ -80,6 +92,10 @@ class Service(models.Model):
         return self.name
 
 
+class Visit(models.Model):
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 # Bookings
 class Booking(models.Model):
     STATUS_CHOICES = (
@@ -89,6 +105,13 @@ class Booking(models.Model):
         ('cancelled', 'Cancelled'),
         ('completed', 'Completed'),
     )
+    visit = models.ForeignKey(Visit, on_delete=models.PROTECT, null=True, blank=True, related_name='appointments')
+    duration_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    cleanup_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    price_snapshot = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    deposit_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    options_snapshot = models.JSONField(default=list, blank=True)
+    stages_snapshot = models.JSONField(default=list, blank=True)
     client = models.ForeignKey(User, on_delete=models.CASCADE, related_name="client_bookings")
     therapist = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="therapist_bookings")
     service = models.ForeignKey(Service, on_delete=models.CASCADE)
@@ -111,6 +134,22 @@ class Booking(models.Model):
             ),
         ]
 
+    @property
+    def booked_duration(self):
+        return self.duration_snapshot if self.duration_snapshot is not None else self.service.duration
+
+    @property
+    def booked_cleanup(self):
+        return self.cleanup_snapshot if self.cleanup_snapshot is not None else self.service.cleanup_buffer
+
+    @property
+    def booked_price(self):
+        return self.price_snapshot if self.price_snapshot is not None else self.service.price
+
+    @property
+    def booked_deposit(self):
+        return self.deposit_snapshot if self.deposit_snapshot is not None else self.service.deposit_percent
+
     def __str__(self):
         return f"{self.client.username} - {self.service.name}"
 
@@ -118,7 +157,7 @@ class Booking(models.Model):
 # Payments
 class Payment(models.Model):
     STATUS_CHOICES = [('pending', 'Pending verification'), ('processing', 'Processing'), ('paid', 'Paid'), ('failed', 'Failed')]
-    booking = models.OneToOneField(Booking, on_delete=models.CASCADE)
+    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='payments')
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     method = models.CharField(max_length=20, choices=[
         ('cash', 'Cash'),
@@ -137,7 +176,17 @@ class Payment(models.Model):
     discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     tax = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     tip = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    payment_type = models.CharField(max_length=12, choices=[('deposit','Deposit'),('full','Full')], default='full')
+    line_items = models.JSONField(default=list, blank=True)
+    payment_type = models.CharField(max_length=12, choices=[('deposit','Deposit'),('full','Full'),('balance','Balance')], default='full')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['customer_reference'],
+                condition=Q(method='mpesa_till') & ~Q(status='failed') & ~Q(customer_reference=''),
+                name='unique_active_till_reference',
+            ),
+        ]
 
     def mark_paid(self, provider_reference=''):
         from django.utils import timezone
@@ -155,7 +204,12 @@ class ServiceAddon(models.Model):
     duration = models.PositiveIntegerField(default=0)
     price = models.DecimalField(max_digits=10, decimal_places=2)
 
+def default_staff_departments():
+    return [Department.SPA.value]
+
+
 class StaffProfile(models.Model):
+    departments = models.JSONField(default=default_staff_departments)
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='staff_profile')
     locations = models.ManyToManyField(Location, blank=True, related_name='staff')
     skills = models.ManyToManyField(Skill, blank=True, related_name='staff')
@@ -216,3 +270,18 @@ class Subscription(models.Model):
     plan = models.CharField(max_length=20, choices=[('starter','Starter'),('growth','Growth'),('multi','Multi-location')], default='starter')
     status = models.CharField(max_length=20, default='trial')
     renews_at = models.DateField(null=True, blank=True)
+
+
+class BarberWalkIn(models.Model):
+    class Status(models.TextChoices):
+        WAITING = 'waiting', 'Waiting'
+        SEATED = 'seated', 'Seated'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    client = models.ForeignKey(User, on_delete=models.PROTECT)
+    service = models.ForeignKey(Service, on_delete=models.PROTECT)
+    preferred_barber = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    booking = models.OneToOneField(Booking, on_delete=models.PROTECT, null=True, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.WAITING)
+    notes = models.TextField(blank=True)
+    joined_at = models.DateTimeField(auto_now_add=True)

@@ -1,4 +1,6 @@
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 from unittest.mock import patch
 from django.utils import timezone
 from rest_framework import status
@@ -7,6 +9,8 @@ from rest_framework.test import APITestCase
 
 from .models import (
     Availability,
+    BarberWalkIn,
+    Department,
     Booking,
     BusinessSettings,
     Location,
@@ -14,7 +18,11 @@ from .models import (
     Reminder,
     Room,
     Service,
+    ServiceAddon,
+    Skill,
+    StaffProfile,
     User,
+    Visit,
 )
 
 
@@ -478,3 +486,205 @@ class PublicBookingAndRolesTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.status, 'pending')
+
+
+class DepartmentWorkflowTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.barber = User.objects.create_user(username='dept-barber', role='practitioner')
+        cls.second_barber = User.objects.create_user(username='dept-barber-two', role='practitioner')
+        cls.nail_tech = User.objects.create_user(username='dept-nails', role='practitioner')
+        cls.guest = User.objects.create_user(username='dept-guest', role='client')
+        cls.reception = User.objects.create_user(username='dept-reception', role='receptionist')
+        cls.owner = User.objects.create_user(username='dept-owner', role='owner')
+        cls.site = Location.objects.create(name='Beauty House')
+        cls.day = timezone.localdate() + timedelta(days=4)
+        cutting = Skill.objects.create(name='Barbering')
+        for person in (cls.barber, cls.second_barber, cls.nail_tech):
+            department = Department.NAILS if person == cls.nail_tech else Department.BARBER
+            profile = StaffProfile.objects.create(user=person, departments=[department])
+            profile.locations.add(cls.site)
+            if person != cls.nail_tech:
+                profile.skills.add(cutting)
+            Availability.objects.create(staff=person, weekday=cls.day.weekday(), location=cls.site,
+                                        start_time=time(9), end_time=time(13))
+        cls.cut = Service.objects.create(name='Fade', description='Fade', department=Department.BARBER,
+                                         duration=30, cleanup_buffer=15, price='1000', location=cls.site)
+        cls.cut.required_skills.add(cutting)
+        cls.nails = Service.objects.create(name='Gel', description='Gel', department=Department.NAILS,
+                                           duration=45, price='1200', location=cls.site)
+        cls.chair = Room.objects.create(name='Barber chair', location=cls.site, department=Department.BARBER)
+        Room.objects.create(name='Nail table', location=cls.site, department=Department.NAILS)
+
+    def test_public_slots_respect_skills_and_department_resource_cleanup(self):
+        Booking.objects.create(client=self.guest, service=self.cut, therapist=self.barber, room=self.chair,
+                               location=self.site, date=self.day, time=time(9), status='confirmed')
+        result = self.client.get('/api/bookings/slots/', {'service': self.cut.pk, 'date': self.day})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual({person['id'] for person in result.data['practitioners']},
+                         {self.barber.pk, self.second_barber.pk})
+        self.assertEqual(result.data['slots'][0]['time'], '09:45')
+        nails = self.client.get('/api/bookings/slots/', {'service': self.nails.pk, 'date': self.day})
+        self.assertEqual(nails.data['slots'][0]['time'], '09:00')
+        self.assertNotIn('client', result.data['slots'][0])
+
+    def test_reception_books_and_checks_out_using_same_appointment(self):
+        payload = {'service': self.cut.pk, 'therapist': self.barber.pk,
+                   'date': self.day.isoformat(), 'time': '10:00', 'desk_client': self.guest.pk}
+        self.client.force_authenticate(self.guest)
+        self.assertEqual(self.client.post('/api/bookings/', payload).status_code, 403)
+        self.client.force_authenticate(self.reception)
+        result = self.client.post('/api/bookings/', payload)
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['client'], self.guest.pk)
+        self.assertEqual(result.data['department'], 'barber')
+        self.assertEqual(result.data['room'], self.chair.pk)
+        rival = {**payload, 'therapist': self.second_barber.pk, 'time': '10:15'}
+        self.assertEqual(self.client.post('/api/bookings/', rival).status_code, 400)
+        self.assertEqual(len(self.client.get('/api/bookings/', {'department': 'nails'}).data), 0)
+        self.assertEqual(self.client.post('/api/payments/', {'booking': result.data['id'], 'method': 'card'}).status_code, 403)
+        payment = self.client.post('/api/payments/', {'booking': result.data['id'], 'method': 'cash'})
+        self.assertEqual(payment.status_code, 201, payment.data)
+
+    def test_archiving_a_service_preserves_client_history(self):
+        booking = Booking.objects.create(client=self.guest, service=self.cut, therapist=self.barber,
+                                         room=self.chair, location=self.site, date=self.day, time=time(9))
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.delete(f'/api/services/{self.cut.pk}/').status_code, 204)
+        self.assertTrue(Booking.objects.filter(pk=booking.pk).exists())
+        self.assertEqual(self.client.get('/api/services/', {'department': 'barber'}).data, [])
+        self.assertEqual(self.client.get('/api/bookings/slots/', {'service': self.cut.pk}).status_code, 400)
+
+
+class ReleaseWorkflowTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.site = Location.objects.create(name='Serenity Studio')
+        cls.day = timezone.localdate() + timedelta(days=3)
+        cls.reception = User.objects.create_user(username='release-reception', role='receptionist')
+        cls.client_user = User.objects.create_user(username='release-client', role='client')
+        cls.other = User.objects.create_user(username='release-other', role='client')
+        cls.barber = cls.specialist('release-barber', Department.BARBER)
+        cls.nail_tech = cls.specialist('release-nails', Department.NAILS)
+        cls.stylist = cls.specialist('release-hair', Department.SALON)
+        cls.barber_room = Room.objects.create(location=cls.site, name='Barber chair', department=Department.BARBER)
+        Room.objects.create(location=cls.site, name='Nail station', department=Department.NAILS)
+        Room.objects.create(location=cls.site, name='Salon chair 1', department=Department.SALON)
+        cls.cut = cls.service('Fade', Department.BARBER, '1500', 35)
+        cls.nails = cls.service('Gel nails', Department.NAILS, '2000', 45)
+        cls.colour = cls.service('Colour', Department.SALON, '4700', 90, stages=[
+            {'name': 'Apply', 'minutes': 20, 'processing': False},
+            {'name': 'Develop', 'minutes': 50, 'processing': True},
+            {'name': 'Rinse', 'minutes': 20, 'processing': False},
+        ])
+        cls.consult = cls.service('Consultation', Department.SALON, '600', 15)
+        cls.art = ServiceAddon.objects.create(service=cls.nails, name='Art', price='500', duration=15)
+
+    @classmethod
+    def specialist(cls, name, department):
+        person = User.objects.create_user(username=name, role='practitioner')
+        profile = StaffProfile.objects.create(user=person, departments=[department])
+        profile.locations.add(cls.site)
+        Availability.objects.create(staff=person, weekday=cls.day.weekday(), location=cls.site,
+                                    start_time=time(8), end_time=time(18))
+        return person
+
+    @classmethod
+    def service(cls, name, department, price, duration, **extra):
+        return Service.objects.create(name=name, description=name, department=department, price=price, duration=duration,
+                                      location=cls.site, cleanup_buffer=10, deposit_percent=25, **extra)
+
+    def booking(self, service, person, starts, **extra):
+        return {'service': service.pk, 'therapist': person.pk, 'date': self.day.isoformat(), 'time': starts, **extra}
+
+    def book_visit(self):
+        self.client.force_authenticate(self.client_user)
+        response = self.client.post('/api/bookings/visits/', {'items': [
+            self.booking(self.cut, self.barber, '09:00'),
+            self.booking(self.nails, self.nail_tech, '10:00', option_ids=[self.art.pk]),
+        ]}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data
+
+    def test_service_options_snapshots_price_duration_and_rejects_foreign_options(self):
+        self.client.force_authenticate(self.client_user)
+        foreign = self.client.post('/api/bookings/', self.booking(self.cut, self.barber, '09:00',
+                                    option_ids=[self.art.pk]), format='json')
+        self.assertEqual(foreign.status_code, 400)
+        items = self.book_visit()
+        nail = Booking.objects.get(pk=items[1]['id'])
+        self.assertEqual(nail.booked_duration, 60)
+        self.assertEqual(nail.booked_price, Decimal('2500.00'))
+        self.art.delete()
+        self.nails.price = '2800'
+        self.nails.save(update_fields=['price'])
+        nail.refresh_from_db()
+        self.assertEqual(nail.booked_price, Decimal('2500'))
+        self.assertEqual(nail.options_snapshot[0]['name'], 'Art')
+
+    def test_overlapping_visit_rolls_back_all_appointments(self):
+        self.client.force_authenticate(self.client_user)
+        response = self.client.post('/api/bookings/visits/', {'items': [
+            self.booking(self.cut, self.barber, '09:00'),
+            self.booking(self.nails, self.nail_tech, '09:15'),
+        ]}, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Booking.objects.exists())
+        self.assertFalse(Visit.objects.exists())
+
+    def test_checkout_deposit_and_balance_cover_the_visit_once(self):
+        BusinessSettings.objects.create(tax_percent=16)
+        items = self.book_visit()
+        self.assertEqual(items[0]['visit'], items[1]['visit'])
+        payload = {'booking': items[1]['id'], 'method': 'cash', 'payment_type': 'deposit'}
+        deposit = self.client.post('/api/payments/', payload, format='json')
+        self.assertEqual(deposit.status_code, 201, deposit.data)
+        self.assertEqual(deposit.data['booking'], items[0]['id'])
+        self.assertEqual(deposit.data['amount'], '1160.00')
+        self.assertEqual(deposit.data['visit_services'], ['Fade', 'Gel nails'])
+        self.assertEqual(self.client.post('/api/payments/', payload).status_code, 400)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.post('/api/payments/', payload).status_code, 403)
+        self.client.force_authenticate(self.reception)
+        self.assertEqual(self.client.post(f"/api/payments/{deposit.data['id']}/confirm/").status_code, 200)
+        balance = self.client.post('/api/payments/', {**payload, 'payment_type': 'balance'}, format='json')
+        self.assertEqual(balance.status_code, 201, balance.data)
+        self.assertEqual(balance.data['amount'], '3480.00')
+        self.assertEqual(self.client.post(f"/api/payments/{balance.data['id']}/confirm/").status_code, 200)
+        self.assertTrue(all(item['is_paid'] for item in self.client.get('/api/bookings/').data))
+        totals = {item['id']: item['sales'] for item in self.client.get('/api/reports/dashboard/').data['departments']}
+        self.assertEqual(totals['barber'], Decimal('1740.00'))
+        self.assertEqual(totals['nails'], Decimal('2900.00'))
+
+    def test_processing_frees_the_stylist_and_holds_the_first_chair(self):
+        self.client.force_authenticate(self.client_user)
+        colour = self.client.post('/api/bookings/', self.booking(self.colour, self.stylist, '10:00'), format='json')
+        self.assertEqual(colour.status_code, 201, colour.data)
+        consultation = self.client.post('/api/bookings/', self.booking(self.consult, self.stylist, '10:30'), format='json')
+        self.assertEqual(consultation.status_code, 400)
+        Room.objects.create(location=self.site, name='Salon chair 2', department=Department.SALON)
+        consultation = self.client.post('/api/bookings/', self.booking(self.consult, self.stylist, '10:30'), format='json')
+        self.assertEqual(consultation.status_code, 201, consultation.data)
+        self.assertNotEqual(consultation.data['room'], colour.data['room'])
+        during_rinse = self.client.post('/api/bookings/', self.booking(self.consult, self.stylist, '11:05'), format='json')
+        self.assertEqual(during_rinse.status_code, 400)
+
+    def test_walk_in_is_staff_only_and_seating_is_idempotent(self):
+        clock = datetime.combine(self.day, time(10), ZoneInfo('Africa/Nairobi'))
+        self.client.force_authenticate(self.client_user)
+        payload = {'guest_name': 'Amani Guest', 'service': self.cut.pk}
+        self.assertEqual(self.client.post('/api/walk-ins/', payload).status_code, 403)
+        self.client.force_authenticate(self.reception)
+        with patch('django.utils.timezone.now', return_value=clock):
+            queued = self.client.post('/api/walk-ins/', payload)
+            self.assertEqual(queued.status_code, 201, queued.data)
+            entry_url = f"/api/walk-ins/{queued.data['id']}/action/"
+            seated = self.client.post(entry_url, {'action': 'seat'})
+            self.assertEqual(seated.status_code, 200, seated.data)
+            self.assertEqual(seated.data['booking_status'], 'arrived')
+            self.assertEqual(self.client.post(entry_url, {'action': 'seat'}).data['booking'], seated.data['booking'])
+            next_guest = self.client.post('/api/walk-ins/', {**payload, 'guest_name': 'Second Guest'})
+            busy = self.client.post(f"/api/walk-ins/{next_guest.data['id']}/action/", {'action': 'seat'})
+            self.assertEqual(busy.status_code, 400)
+        self.assertEqual(BarberWalkIn.objects.filter(status='waiting').count(), 1)
+        self.assertEqual(Booking.objects.count(), 1)

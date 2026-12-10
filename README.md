@@ -31,11 +31,43 @@ The first release is intentionally focused on workflows that make or protect rev
 - Multi-location models even when the first release exposes one main location
 - Idempotent presentation data command
 
+## Departments
+
+Spa, Barber Shop, Nail Parlour and Hair Salon share a business, client list, reception calendar and payments. Their booking pages are `/book`, `/book/barber`, `/book/nails` and `/book/salon`. Existing services and rooms start in Spa after migration.
+
+To set up a department:
+
+1. Under **Team & Resources**, add a location, department-specific chairs or stations, staff assignments and skills, and working hours.
+2. Under **Services**, add a service to the department, choose its location and required skills, and set prices, durations, buffers and deposits. A service can have its own photo URL.
+3. Open its booking page or use **Appointments → Book for a client** at reception. Published slots require scheduled staff hours. If no stations or rooms are configured for that department at a location, availability is based on staff time.
+4. Use **Today** for department totals and **Payments** for reception cash or M-PESA Till payments and receipts.
+
+The demo command includes sample menus and scheduled staff for all four departments. Booking-page photography includes [Barber Shop](https://www.pexels.com/photo/1813272/), [Nail Parlour](https://www.pexels.com/photo/pink-manicure-939836/) and [Hair Salon](https://www.pexels.com/photo/woman-with-black-braided-hair-8422334/) photos from Pexels.
+
 ## Technology
 
 - Backend: Python 3.10+, Django 5.2, Django REST Framework, Simple JWT
 - Database: SQLite for local development; PostgreSQL through `DATABASE_URL` in deployment
 - Frontend: React 19, React Router, Axios
+
+## Run the working demo
+
+From the repository folder, run:
+
+```powershell
+py start_demo.py
+```
+
+The launcher requires Python 3.10+ and Node.js with npm. It installs dependencies, builds the frontend and opens [the booking site](http://127.0.0.1:3000/book). It creates a local demo database on the first run and retains demo changes between runs. Use **owner_demo** or **client_demo** with the demo password **SpaDemo2026!**. Press Ctrl+C to stop both services.
+
+Try these workflows:
+
+- **Barber Shop** — open **Walk-ins** as reception or owner, add a guest and seat them when a barber and chair are free. Use **Checkout** after service.
+- **Nail Parlour** — choose Gloss Gel Manicure and add nail art or removal. The booking uses the adjusted duration and price.
+- **Hair Salon** — book Colour & Finish to see application, processing and styling in the appointment. Processing reserves the station while allowing compatible work for the same stylist at another station.
+- **One visit, multiple services** — pick a service and time, add it to the visit, switch departments and pick another time on the same date. Request the visit and pay a deposit or in full. Reception can verify the deposit and record the remaining balance against the same visit.
+
+The demo provides cash and Till verification. Card, M-PESA STK, and automated WhatsApp delivery use the deployment's provider settings.
 
 ## Start locally on Windows PowerShell
 
@@ -153,7 +185,7 @@ cd frontend\spa-frontend
 npm run build
 ```
 
-The current automated suite contains 24 backend workflow/security tests, and the React production build must compile without errors before release.
+The backend workflow and permission suite runs alongside the frontend tests, and the React production build must compile without errors before release.
 
 ## Production checklist
 
@@ -182,6 +214,8 @@ The current automated suite contains 24 backend workflow/security tests, and the
 | GET/POST | `/api/bookings/` | Role-scoped appointment list or customer booking | Authenticated |
 | PATCH | `/api/bookings/{id}/status/` | Authorized workflow/cancellation update | Authenticated |
 | GET/POST | `/api/payments/` | Role-scoped payments or checkout | Authenticated |
+| POST | `/api/bookings/visits/` | Book several services in one visit | Authenticated |
+| GET/POST | `/api/walk-ins/` | Read the barber queue or add a guest | Authorized staff |
 | POST | `/api/payments/{id}/confirm/` | Verify cash or Till payment | Authorized staff |
 | GET | `/api/reports/dashboard/` | Operational dashboard | Owner/manager/reception |
 

@@ -14,6 +14,7 @@ function App() {
       <Routes>
         <Route path="/" element={<Navigate to={token ? "/dashboard" : "/book"} replace />} />
         <Route path="/book" element={<PublicBooking setToken={setToken} />} />
+        <Route path="/book/:department" element={<PublicBooking setToken={setToken} />} />
         <Route
           path="/login"
           element={!token ? <Login setToken={setToken} /> : <Navigate to="/dashboard" />}
