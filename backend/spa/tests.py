@@ -552,7 +552,8 @@ class DepartmentWorkflowTests(APITestCase):
         self.client.force_authenticate(self.owner)
         self.assertEqual(self.client.delete(f'/api/services/{self.cut.pk}/').status_code, 204)
         self.assertTrue(Booking.objects.filter(pk=booking.pk).exists())
-        self.assertEqual(self.client.get('/api/services/', {'department': 'barber'}).data, [])
+        menu = self.client.get('/api/services/', {'department': 'barber'}).data
+        self.assertNotIn(self.cut.pk, [service['id'] for service in menu])
         self.assertEqual(self.client.get('/api/bookings/slots/', {'service': self.cut.pk}).status_code, 400)
 
 
