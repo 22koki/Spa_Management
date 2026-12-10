@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Availability, Booking, BusinessSettings, Department, Room, StaffProfile, TimeOff, User
+from .models import Availability, Booking, BusinessSettings, Department, Room, ServiceAddon, StaffProfile, TimeOff, User
 
 
 PRACTITIONER_ROLES = ('therapist', 'practitioner')
@@ -38,9 +38,42 @@ def overlaps(start, end, occupied_start, occupied_end):
     return start < occupied_end and occupied_start < end
 
 
+def service_snapshot(service, option_ids):
+    options = list(ServiceAddon.objects.filter(service=service, pk__in=option_ids).order_by('pk'))
+    if len(options) != len(set(option_ids)):
+        raise ValueError('Choose options from the selected service.')
+    extra_minutes = sum(option.duration for option in options)
+    stages = [dict(stage) for stage in service.stages]
+    if extra_minutes and stages:
+        stages.append({'name': 'Add-ons', 'minutes': extra_minutes, 'processing': False})
+    return {
+        'duration_snapshot': service.duration + extra_minutes,
+        'cleanup_snapshot': service.cleanup_buffer,
+        'price_snapshot': service.price + sum(option.price for option in options),
+        'deposit_snapshot': service.deposit_percent,
+        'options_snapshot': [
+            {'name': option.name, 'price': str(option.price), 'minutes': option.duration} for option in options
+        ],
+        'stages_snapshot': stages,
+    }
+
+
+def staff_intervals(start, end, stages):
+    if not stages:
+        return [(start, end)]
+    intervals = []
+    for stage in stages:
+        finish = start + timedelta(minutes=stage['minutes'])
+        if not stage['processing']:
+            intervals.append((start, finish))
+        start = finish
+    return intervals
+
+
 class DaySchedule:
-    def __init__(self, service, day, location, practitioners):
+    def __init__(self, service, day, location, practitioners, snapshot=None):
         self.service = service
+        self.snapshot = snapshot if snapshot is not None else service_snapshot(service, [])
         self.day = day
         self.zone = service_timezone(location)
         self.now = timezone.now()
@@ -56,9 +89,9 @@ class DaySchedule:
         ).select_related('service')
         for booking in bookings:
             start = datetime.combine(day, booking.time)
-            end = start + timedelta(minutes=booking.service.duration)
-            cleanup_end = end + timedelta(minutes=booking.service.cleanup_buffer)
-            self.staff_busy[booking.therapist_id].append((start, end))
+            end = start + timedelta(minutes=booking.booked_duration)
+            cleanup_end = end + timedelta(minutes=booking.booked_cleanup)
+            self.staff_busy[booking.therapist_id].extend(staff_intervals(start, end, booking.stages_snapshot))
             self.room_busy[booking.room_id].append((start, cleanup_end))
 
         self.work = defaultdict(list)
@@ -84,15 +117,15 @@ class DaySchedule:
         ):
             self.time_off[absence.staff_id].append((absence.starts_at, absence.ends_at))
 
-    def check(self, practitioner_id, starts_at, room_id=None):
+    def check(self, practitioner_id, starts_at, room_id=None, immediate=False):
         if practitioner_id not in self.practitioners:
             return None, 'This team member is unavailable for the selected service or location.'
         start = datetime.combine(self.day, starts_at)
-        end = start + timedelta(minutes=self.service.duration)
-        cleanup_end = end + timedelta(minutes=self.service.cleanup_buffer)
+        end = start + timedelta(minutes=self.snapshot['duration_snapshot'])
+        cleanup_end = end + timedelta(minutes=self.snapshot['cleanup_snapshot'])
+        hands_on = staff_intervals(start, end, self.snapshot['stages_snapshot'])
         aware_start = timezone.make_aware(start, self.zone)
-        aware_end = timezone.make_aware(cleanup_end, self.zone)
-        if aware_start <= self.now:
+        if aware_start <= self.now and not immediate:
             return None, 'Bookings must be in the future.'
         if cleanup_end.date() != self.day:
             return None, 'This service would finish after the booking day.'
@@ -101,12 +134,13 @@ class DaySchedule:
             for window in self.work[practitioner_id]
         ):
             return None, 'This time is outside the practitioner’s working hours.'
-        if any(starts_at < window.end_time and window.start_time < cleanup_end.time()
-               for window in self.breaks[practitioner_id]):
+        if any(left.time() < window.end_time and window.start_time < right.time()
+               for left, right in hands_on for window in self.breaks[practitioner_id]):
             return None, 'This time overlaps a practitioner break.'
-        if any(overlaps(aware_start, aware_end, *span) for span in self.time_off[practitioner_id]):
+        if any(overlaps(timezone.make_aware(left, self.zone), timezone.make_aware(right, self.zone), *span)
+               for left, right in hands_on for span in self.time_off[practitioner_id]):
             return None, 'This practitioner is approved for time off then.'
-        if any(overlaps(start, end, *span) for span in self.staff_busy[practitioner_id]):
+        if any(overlaps(left, right, *span) for left, right in hands_on for span in self.staff_busy[practitioner_id]):
             return None, 'This practitioner already has an appointment at that time.'
         if not self.rooms and room_id is None:
             return None, None

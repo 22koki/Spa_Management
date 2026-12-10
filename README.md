@@ -50,6 +50,25 @@ The demo command includes sample menus and scheduled staff for all four departme
 - Database: SQLite for local development; PostgreSQL through `DATABASE_URL` in deployment
 - Frontend: React 19, React Router, Axios
 
+## Run the working demo
+
+From the repository folder, run:
+
+```powershell
+py start_demo.py
+```
+
+The launcher requires Python 3.10+ and Node.js with npm. It installs dependencies, builds the frontend and opens [the booking site](http://127.0.0.1:3000/book). It creates a local demo database on the first run and retains demo changes between runs. Use **owner_demo** or **client_demo** with the demo password **SpaDemo2026!**. Press Ctrl+C to stop both services.
+
+Try these workflows:
+
+- **Barber Shop** — open **Walk-ins** as reception or owner, add a guest and seat them when a barber and chair are free. Use **Checkout** after service.
+- **Nail Parlour** — choose Gloss Gel Manicure and add nail art or removal. The booking uses the adjusted duration and price.
+- **Hair Salon** — book Colour & Finish to see application, processing and styling in the appointment. Processing reserves the station while allowing compatible work for the same stylist at another station.
+- **One visit, multiple services** — pick a service and time, add it to the visit, switch departments and pick another time on the same date. Request the visit and pay a deposit or in full. Reception can verify the deposit and record the remaining balance against the same visit.
+
+The demo provides cash and Till verification. Card, M-PESA STK, and automated WhatsApp delivery use the deployment's provider settings.
+
 ## Start locally on Windows PowerShell
 
 ### 1. Backend
@@ -166,7 +185,7 @@ cd frontend\spa-frontend
 npm run build
 ```
 
-The current automated suite contains 24 backend workflow/security tests, and the React production build must compile without errors before release.
+The backend workflow and permission suite runs alongside the frontend tests, and the React production build must compile without errors before release.
 
 ## Production checklist
 
@@ -195,6 +214,8 @@ The current automated suite contains 24 backend workflow/security tests, and the
 | GET/POST | `/api/bookings/` | Role-scoped appointment list or customer booking | Authenticated |
 | PATCH | `/api/bookings/{id}/status/` | Authorized workflow/cancellation update | Authenticated |
 | GET/POST | `/api/payments/` | Role-scoped payments or checkout | Authenticated |
+| POST | `/api/bookings/visits/` | Book several services in one visit | Authenticated |
+| GET/POST | `/api/walk-ins/` | Read the barber queue or add a guest | Authorized staff |
 | POST | `/api/payments/{id}/confirm/` | Verify cash or Till payment | Authorized staff |
 | GET | `/api/reports/dashboard/` | Operational dashboard | Owner/manager/reception |
 

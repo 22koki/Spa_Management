@@ -45,7 +45,7 @@ export default function Bookings({ user }) {
   }, [bookings, business.timezone, department]);
 
   const move = async (booking, status) => {
-    if (status === "cancelled" && !window.confirm("Cancel this appointment? The business cancellation policy will apply.")) return;
+    if (status === "cancelled" && !window.confirm("Cancel this booking? If it contains multiple services, the whole visit will be cancelled.")) return;
     setWorking(booking.id);
     try {
       await updateBookingStatus(booking.id, status);
@@ -74,9 +74,9 @@ export default function Bookings({ user }) {
       </select>
     </label>
     {error && <p className="message">{error}</p>}
-    {next && <section className="next-appointment"><div className="date-tile"><small>{new Date(`${next.date}T00:00:00`).toLocaleString("default", { month: "short" })}</small><strong>{new Date(`${next.date}T00:00:00`).getDate()}</strong></div><div><small>NEXT APPOINTMENT</small><h2>{next.service_name}</h2><p>{next.time.slice(0, 5)} · {next.duration} min · {isPractitioner ? next.client_name : `with ${next.therapist_name}`}</p></div>{isClient && !next.is_paid && <Link className="gold-button" to={`/dashboard/payments?booking=${next.id}`}>Pay now →</Link>}</section>}
+    {next && <section className="next-appointment"><div className="date-tile"><small>{new Date(`${next.date}T00:00:00`).toLocaleString("default", { month: "short" })}</small><strong>{new Date(`${next.date}T00:00:00`).getDate()}</strong></div><div><small>NEXT APPOINTMENT</small><h2>{next.service_name}</h2><p>{next.time.slice(0, 5)} · {next.duration} min · {isPractitioner ? next.client_name : `with ${next.therapist_name}`}</p></div>{isClient && !next.is_paid && <Link className="gold-button" to={`/dashboard/payments?booking=${next.checkout?.booking || next.id}`}>Pay now →</Link>}</section>}
     <div className="booking-tabs"><button className={tab === "upcoming" ? "active" : ""} onClick={() => setTab("upcoming")}>Upcoming ({upcoming.length})</button><button className={tab === "past" ? "active" : ""} onClick={() => setTab("past")}>Past ({past.length})</button></div>
-    <div className="appointment-grid">{shown.map(booking => <article className="appointment-card" key={booking.id}><div className="appointment-top"><div><span className="eyebrow">{prettyDate(booking.date)} · {departments[booking.department]?.label}</span><h3>{booking.service_name}</h3></div><span className={`status ${booking.status}`}>{booking.status.replaceAll("_", " ")}</span></div><div className="appointment-details">◷ {booking.time.slice(0, 5)} · {booking.duration} minutes<br/>{isClient ? `${departments[booking.department]?.staff || "Practitioner"}: ${booking.therapist_name}` : `◎ Guest: ${booking.client_name}`}<br/>{formatMoney(booking.price, business.currency)} · {booking.is_paid ? "Paid" : "Payment pending"}{booking.room_name && <><br/>{booking.room_name}</>}{booking.notes && <><br/>{booking.notes}</>}{booking.whatsapp_reminder_status && <><br/>◉ WhatsApp reminder {booking.whatsapp_reminder_status}</>}</div><div className="appointment-actions">{isClient && !booking.is_paid && tab === "upcoming" && <Link className="primary" to={`/dashboard/payments?booking=${booking.id}`}>Pay now</Link>}{isClient && <Link to={bookingLink(booking.department, booking.service)}>Book again</Link>}{isClient && tab === "upcoming" && <button disabled={working === booking.id} onClick={() => move(booking, "cancelled")}>Cancel</button>}{!isClient && tab === "upcoming" && <StatusActions booking={booking} working={working} move={move}/>}</div></article>)}</div>
+    <div className="appointment-grid">{shown.map(booking => <article className="appointment-card" key={booking.id}><div className="appointment-top"><div><span className="eyebrow">{prettyDate(booking.date)} · {departments[booking.department]?.label}</span><h3>{booking.service_name}</h3></div><span className={`status ${booking.status}`}>{booking.status.replaceAll("_", " ")}</span></div><div className="appointment-details">◷ {booking.time.slice(0, 5)} · {booking.duration} minutes<br/>{isClient ? `${departments[booking.department]?.staff || "Practitioner"}: ${booking.therapist_name}` : `◎ Guest: ${booking.client_name}`}<br/>{formatMoney(booking.price, business.currency)} · {booking.is_paid ? "Paid" : "Payment pending"}{booking.visit && <><br/>Visit #{booking.visit}</>}{booking.options_snapshot?.length > 0 && <><br/>{booking.options_snapshot.map(option => option.name).join(", ")}</>}{booking.stages_snapshot?.length > 0 && <AppointmentStages booking={booking}/>}{booking.room_name && <><br/>{booking.room_name}</>}{booking.notes && <><br/>{booking.notes}</>}{booking.whatsapp_reminder_status && <><br/>◉ WhatsApp reminder {booking.whatsapp_reminder_status}</>}</div><div className="appointment-actions">{isClient && !booking.is_paid && tab === "upcoming" && <Link className="primary" to={`/dashboard/payments?booking=${booking.checkout?.booking || booking.id}`}>Pay now</Link>}{isClient && <Link to={bookingLink(booking.department, booking.service)}>Book again</Link>}{isClient && tab === "upcoming" && <button disabled={working === booking.id} onClick={() => move(booking, "cancelled")}>Cancel</button>}{!isClient && tab === "upcoming" && <StatusActions booking={booking} working={working} move={move}/>}</div></article>)}</div>
     {shown.length === 0 && !error && <div className="panel empty"><h2>{tab === "upcoming" ? "The calendar is clear" : "No past appointments yet"}</h2><p>{isClient ? "Choose a treatment and make time for yourself." : "Appointments assigned to this workspace will appear here."}</p>{isClient && tab === "upcoming" && <Link className="gold-button" to="/dashboard/book">Book your first treatment</Link>}</div>}
   </div>;
 }
@@ -89,4 +89,17 @@ function StatusActions({ booking, working, move }) {
     arrived: [["completed", "Complete"]],
   }[booking.status] || [];
   return actions.map(([status, label]) => <button className={status === "completed" ? "primary-action" : ""} disabled={working === booking.id} key={status} onClick={() => move(booking, status)}>{label}</button>);
+}
+
+function AppointmentStages({ booking }) {
+  const [hours, minutes] = booking.time.split(":").map(Number);
+  let starts = hours * 60 + minutes;
+  const clock = value => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+  return <details className="appointment-stages"><summary>View service stages</summary><ul>
+    {booking.stages_snapshot.map((stage, index) => {
+      const start = starts;
+      starts += stage.minutes;
+      return <li key={index}>{clock(start)}–{clock(starts)} · {stage.name}{stage.processing ? " (processing)" : ""}</li>;
+    })}
+  </ul></details>;
 }

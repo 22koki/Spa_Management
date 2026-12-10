@@ -34,9 +34,10 @@ export function BusinessProvider({ children }) {
 export const useBusiness = () => useContext(BusinessContext);
 
 export function formatMoney(value, currency = "KES") {
+  const amount = Number(value || 0);
   return new Intl.NumberFormat("en-KE", {
     style: "currency",
     currency,
-    maximumFractionDigits: 0,
-  }).format(Number(value || 0));
+    maximumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+  }).format(amount);
 }

@@ -75,8 +75,15 @@ export const deleteService = (id) => api.delete(`/services/${id}/`);
 
 // --- Bookings ---
 export const getBookings = department => api.get("/bookings/", { params: { department } });
-export const getBookingSlots = ({ service, date, therapist }, signal) =>
-  api.get("/bookings/slots/", { params: { service, date: date || undefined, therapist: therapist || undefined }, signal });
+export const getBookingSlots = ({ service, date, therapist, options }, signal) =>
+  api.get("/bookings/slots/", { params: { service, date: date || undefined, therapist: therapist || undefined, options: options || undefined }, signal });
+export const createVisit = data => api.post("/bookings/visits/", data);
+export const getWalkIns = () => api.get("/walk-ins/");
+export const addWalkIn = data => api.post("/walk-ins/", data);
+export const actOnWalkIn = (id, action) => api.post(`/walk-ins/${id}/action/`, { action });
+export const createServiceOption = data => api.post("/addons/", data);
+export const updateServiceOption = (id, data) => api.patch(`/addons/${id}/`, data);
+export const deleteServiceOption = id => api.delete(`/addons/${id}/`);
 export const createBooking = (bookingData) =>
   api.post("/bookings/", bookingData);
 
@@ -110,3 +117,13 @@ export const getClients = () => api.get("/client-profiles/");
 export const createClientProfile = (data) => api.post("/client-profiles/", data);
 export const updateClientProfile = (id, data) => api.patch(`/client-profiles/${id}/`, data);
 export const getAuditEvents = () => api.get("/audit-events/");
+
+export function apiErrorMessage(error, fallback) {
+  const data = error.response?.data;
+  const messages = value => {
+    if (typeof value === "string") return [value];
+    if (value && typeof value === "object") return Object.values(value).flatMap(messages);
+    return [];
+  };
+  return messages(data).join(" ") || fallback;
+}

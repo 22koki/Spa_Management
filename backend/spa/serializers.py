@@ -1,11 +1,12 @@
 from rest_framework import serializers
 from .models import (User, Service, Booking, Payment, Location, Room, Skill,
     ServiceAddon, StaffProfile, Availability, TimeOff, ClientProfile,
-    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department)
+    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department, BarberWalkIn)
 from datetime import datetime, timedelta
 from decimal import Decimal
 from django.utils import timezone
-from .scheduling import DaySchedule, eligible_practitioners, service_timezone
+from .scheduling import DaySchedule, eligible_practitioners, service_snapshot, service_timezone
+from .checkout import checkout_summary, visit_items
 import re
 
 # Registration Serializer
@@ -64,14 +65,37 @@ class BusinessSettingsSerializer(serializers.ModelSerializer):
         }
 
 
+class ServiceStageSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=70)
+    minutes = serializers.IntegerField(min_value=1, max_value=720)
+    processing = serializers.BooleanField(default=False)
+
+
 class ServiceSerializer(serializers.ModelSerializer):
     duration = serializers.IntegerField(min_value=1, max_value=1439)
     price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0.00"))
     deposit_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
     addons = serializers.StringRelatedField(many=True, read_only=True)
+    options = serializers.SerializerMethodField()
+    stages = ServiceStageSerializer(many=True, required=False, max_length=12)
+
     class Meta:
         model = Service
         fields = '__all__'
+
+    def get_options(self, service):
+        return ServiceAddonSerializer(service.addons.all(), many=True).data
+
+    def validate(self, attrs):
+        stages = attrs.get('stages', self.instance.stages if self.instance else [])
+        duration = attrs.get('duration', self.instance.duration if self.instance else None)
+        department = attrs.get('department', self.instance.department if self.instance else Department.SPA)
+        if stages and (department != Department.SALON or stages[0]['processing']
+                       or sum(stage['minutes'] for stage in stages) != duration):
+            raise serializers.ValidationError({
+                'stages': 'Salon stages must begin with staff time and add up to the service duration.'
+            })
+        return attrs
 
 
 class BookingSerializer(serializers.ModelSerializer):
@@ -82,13 +106,15 @@ class BookingSerializer(serializers.ModelSerializer):
         queryset=User.objects.filter(role='client', is_active=True), write_only=True, required=False
     )
     department = serializers.CharField(source='service.department', read_only=True)
+    option_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), max_length=12, required=False, write_only=True)
+    checkout = serializers.SerializerMethodField()
     room_name = serializers.CharField(source='room.name', read_only=True, default='')
     client_name = serializers.SerializerMethodField()
     therapist_name = serializers.SerializerMethodField()
     service_name = serializers.CharField(source='service.name', read_only=True)
-    duration = serializers.IntegerField(source='service.duration', read_only=True)
-    price = serializers.DecimalField(source='service.price', max_digits=10, decimal_places=2, read_only=True)
-    deposit_percent = serializers.IntegerField(source='service.deposit_percent', read_only=True)
+    duration = serializers.IntegerField(source='booked_duration', read_only=True)
+    price = serializers.DecimalField(source='booked_price', max_digits=10, decimal_places=2, read_only=True)
+    deposit_percent = serializers.IntegerField(source='booked_deposit', read_only=True)
     is_paid = serializers.SerializerMethodField()
     client_phone = serializers.CharField(source='client.phone', read_only=True)
     whatsapp_reminder = serializers.BooleanField(write_only=True, required=False, default=False)
@@ -98,12 +124,19 @@ class BookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = '__all__'
+        read_only_fields = ('visit', 'duration_snapshot', 'cleanup_snapshot', 'price_snapshot',
+                            'deposit_snapshot', 'options_snapshot', 'stages_snapshot', 'cancellation_reason',
+                            'created_at', 'reminder_sent_at')
+
+    def get_checkout(self, booking):
+        user = getattr(self.context.get('request'), 'user', None)
+        if user and user.role in ('therapist', 'practitioner') and not user.is_staff:
+            return None
+        return checkout_summary(booking)
 
     def get_is_paid(self, booking):
-        try:
-            return booking.payment.status == 'paid'
-        except Payment.DoesNotExist:
-            return False
+        summary = self.get_checkout(booking)
+        return bool(summary and summary['settled'])
 
     def get_client_name(self, booking):
         return booking.client.get_full_name() or booking.client.username
@@ -135,7 +168,7 @@ class BookingSerializer(serializers.ModelSerializer):
 
         return attrs
 
-    def validate_schedule(self, attrs):
+    def validate_schedule(self, attrs, immediate=False):
         service = attrs['service']
         if not service.is_active:
             raise serializers.ValidationError({'service': 'This service is no longer bookable.'})
@@ -148,17 +181,28 @@ class BookingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'location': 'Select an active location and resource for this service.'})
         people = [person for person in eligible_practitioners(service, location)
                   if person.pk == attrs['therapist'].pk]
-        schedule = DaySchedule(service, attrs['date'], location, people)
-        assigned_room, error = schedule.check(attrs['therapist'].pk, attrs['time'], getattr(room, 'pk', None))
+        snapshot = self.get_snapshot(attrs)
+        schedule = DaySchedule(service, attrs['date'], location, people, snapshot)
+        assigned_room, error = schedule.check(
+            attrs['therapist'].pk, attrs['time'], getattr(room, 'pk', None), immediate=immediate
+        )
         if error:
             raise serializers.ValidationError({'time': error})
         attrs['location'] = location
         attrs['room'] = assigned_room
+        attrs.update(snapshot)
+
+    def get_snapshot(self, attrs):
+        try:
+            return service_snapshot(attrs['service'], attrs.get('option_ids', []))
+        except ValueError as error:
+            raise serializers.ValidationError({'option_ids': str(error)}) from error
 
     def create(self, validated_data):
         wants_whatsapp = validated_data.pop('whatsapp_reminder', False)
         whatsapp_phone = validated_data.pop('whatsapp_phone', '').strip()
         validated_data.pop('desk_client', None)
+        validated_data.pop('option_ids', None)
         booking = super().create(validated_data)
 
         if whatsapp_phone and booking.client.phone != whatsapp_phone:
@@ -189,12 +233,19 @@ class PaymentSerializer(serializers.ModelSerializer):
     tip = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False, default=0)
     client_name = serializers.SerializerMethodField()
     service_name = serializers.CharField(source='booking.service.name', read_only=True)
+    visit_services = serializers.SerializerMethodField()
     appointment_date = serializers.DateField(source='booking.date', read_only=True)
     can_confirm = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
         fields = '__all__'
+        read_only_fields = ('status', 'provider_reference', 'receipt_number', 'created_at', 'date_paid', 'line_items')
+
+    def get_visit_services(self, payment):
+        return [item['service'] for item in payment.line_items] if payment.line_items else [
+            item.service.name for item in visit_items(payment.booking)
+        ]
 
     def get_can_confirm(self, payment):
         request = self.context.get('request')
@@ -218,7 +269,9 @@ class PaymentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'customer_reference': 'Enter the M-PESA transaction code.'})
         if method == 'mpesa_till':
             reference = attrs.get('customer_reference', '').strip().upper()
-            if Payment.objects.filter(method='mpesa_till', customer_reference__iexact=reference).exists():
+            if not reference:
+                raise serializers.ValidationError({'customer_reference': 'Enter the M-PESA transaction code.'})
+            if Payment.objects.exclude(status='failed').filter(method='mpesa_till', customer_reference__iexact=reference).exists():
                 raise serializers.ValidationError(
                     {'customer_reference': 'This M-PESA transaction code has already been submitted.'}
                 )
@@ -232,7 +285,12 @@ class RoomSerializer(serializers.ModelSerializer):
 class SkillSerializer(serializers.ModelSerializer):
     class Meta: model = Skill; fields = '__all__'
 class ServiceAddonSerializer(serializers.ModelSerializer):
-    class Meta: model = ServiceAddon; fields = '__all__'
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.00'))
+    duration = serializers.IntegerField(min_value=0, max_value=720, required=False)
+
+    class Meta:
+        model = ServiceAddon
+        fields = '__all__'
 class StaffProfileSerializer(serializers.ModelSerializer):
     departments = serializers.ListField(child=serializers.ChoiceField(choices=Department.choices), required=False, allow_empty=False)
 
@@ -264,3 +322,37 @@ class ReminderSerializer(serializers.ModelSerializer):
     class Meta: model = Reminder; fields = '__all__'
 class SubscriptionSerializer(serializers.ModelSerializer):
     class Meta: model = Subscription; fields = '__all__'
+
+
+class WalkInSerializer(serializers.ModelSerializer):
+    guest_name = serializers.CharField(max_length=150, required=False, write_only=True)
+    guest_phone = serializers.CharField(max_length=30, required=False, allow_blank=True, write_only=True)
+    client_name = serializers.SerializerMethodField()
+    service_name = serializers.CharField(source='service.name', read_only=True)
+    booking_status = serializers.CharField(source='booking.status', read_only=True, default='')
+    preferred_barber_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BarberWalkIn
+        fields = '__all__'
+        read_only_fields = ('status', 'booking', 'joined_at')
+        extra_kwargs = {'client': {'required': False}}
+
+    def get_client_name(self, entry):
+        return entry.client.get_full_name() or entry.client.username
+
+    def get_preferred_barber_name(self, entry):
+        barber = entry.preferred_barber
+        return (barber.get_full_name() or barber.username) if barber else ''
+
+    def validate(self, attrs):
+        client = attrs.get('client')
+        if bool(client) == bool(attrs.get('guest_name')) or (client and (client.role != 'client' or not client.is_active)):
+            raise serializers.ValidationError({'client': 'Select a client or enter a new guest name.'})
+        service = attrs['service']
+        if not service.is_active or service.department != Department.BARBER:
+            raise serializers.ValidationError({'service': 'Choose an active Barber Shop service.'})
+        barber = attrs.get('preferred_barber')
+        if barber and barber not in eligible_practitioners(service, service.location):
+            raise serializers.ValidationError({'preferred_barber': 'Choose a barber who offers this service.'})
+        return attrs

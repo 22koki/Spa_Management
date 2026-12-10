@@ -6,3 +6,9 @@
 .catalogue-photo-nails { background: url("../assets/nails.webp") center/cover; }
 .catalogue-photo-salon { background: url("../assets/salon.webp") center/cover; }
 .service-editor-grid select { padding: 11px; background: #fff; color: #17241f; border: 1px solid #d4cbbf; border-radius: 8px; font: inherit; }
+
+.stage-editor-row { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.stage-editor-row label:first-child { flex: 1 1 180px; }
+.stage-editor-row label:nth-child(2) { width: 100px; }
+.stage-editor-row input[type="checkbox"] { width: auto; }
+.service-editor .service-options p { font-size: 14px; }

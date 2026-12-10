@@ -3,8 +3,8 @@ import { getBookingSlots } from "../api/api";
 
 const empty = { today: "", practitioners: [], slots: [], location: null };
 
-export default function BookingSlots({ service, staffLabel, manualTime = false, onChange }) {
-  const [date, setDate] = useState("");
+export default function BookingSlots({ service, staffLabel, manualTime = false, optionKeys = "", visitDate = "", onChange }) {
+  const [date, setDate] = useState(visitDate);
   const [practitioner, setPractitioner] = useState("");
   const [picked, setPicked] = useState("");
   const [slots, setSlots] = useState(empty);
@@ -17,14 +17,14 @@ export default function BookingSlots({ service, staffLabel, manualTime = false, 
     const request = new AbortController();
     setPending(true);
     setError("");
-    getBookingSlots({ service, date, therapist: practitioner }, request.signal)
+    getBookingSlots({ service, date, therapist: practitioner, options: optionKeys }, request.signal)
       .then(({ data }) => setSlots(data))
       .catch(error => {
         if (!request.signal.aborted) setError(error.response?.data?.date?.[0] || "Availability could not be loaded.");
       })
       .finally(() => { if (!request.signal.aborted) setPending(false); });
     return () => request.abort();
-  }, [service, date, practitioner, reload]);
+  }, [service, date, practitioner, optionKeys, reload]);
 
   if (!service) return <p>Select a service to see available appointments.</p>;
 
@@ -44,6 +44,7 @@ export default function BookingSlots({ service, staffLabel, manualTime = false, 
   };
 
   return <>
+    {visitDate && <p className="slot-location">All services in this visit are booked for the same day.</p>}
     {slots.location && <p className="slot-location">Location: {slots.location}</p>}
     <div className="public-fields">
       <label>{staffLabel}
@@ -53,7 +54,7 @@ export default function BookingSlots({ service, staffLabel, manualTime = false, 
         </select>
       </label>
       <label>Date
-        <input type="date" value={date} min={slots.today || undefined} max={latestDate} onChange={reset(setDate)} required/>
+        <input type="date" value={date} readOnly={Boolean(visitDate)} min={slots.today || undefined} max={latestDate} onChange={reset(setDate)} required/>
       </label>
     </div>
     {pending && <p role="status">Checking availability…</p>}

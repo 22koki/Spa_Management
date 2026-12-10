@@ -11,13 +11,14 @@ import Operations from "./Operations";
 import BusinessSettings from "./BusinessSettings";
 import Team from "./Team";
 import Clients from "./Clients";
+import WalkIns from "./WalkIns";
 import WhatsAppContact from "../components/WhatsAppContact";
 
 const links = {
-  owner: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
-  manager: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
-  admin: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
-  receptionist: [["operations", "!", "Today"], ["bookings", "▤", "Appointments"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"]],
+  owner: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["walk-ins", "◷", "Walk-ins"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  manager: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["walk-ins", "◷", "Walk-ins"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  admin: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["walk-ins", "◷", "Walk-ins"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  receptionist: [["operations", "!", "Today"], ["bookings", "▤", "Appointments"], ["walk-ins", "◷", "Walk-ins"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"]],
   therapist: [["bookings", "▤", "My schedule"], ["services", "✦", "Services"]],
   practitioner: [["bookings", "▤", "My schedule"], ["services", "✦", "Services"]],
   client: [["services", "✦", "Services"], ["book", "◫", "Book a Service"], ["bookings", "▤", "My Appointments"], ["payments", "▭", "Payments"]],
@@ -48,6 +49,7 @@ export default function Dashboard() {
         <Route path="operations" element={canOperate ? <Operations/> : <Navigate to="/dashboard" replace/>}/>
         <Route path="services" element={<Services user={user}/>}/>
         <Route path="bookings" element={<Bookings user={user}/>}/>
+        <Route path="walk-ins" element={canOperate ? <WalkIns/> : <Navigate to="/dashboard" replace/>}/>
         <Route path="team" element={canManage ? <Team/> : <Navigate to="/dashboard" replace/>}/>
         <Route path="clients" element={canOperate ? <Clients/> : <Navigate to="/dashboard" replace/>}/>
         <Route path="payments" element={!["therapist", "practitioner"].includes(user.role) ? <Payments user={user}/> : <Navigate to="/dashboard/bookings" replace/>}/>

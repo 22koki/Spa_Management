@@ -162,3 +162,12 @@
   .public-services, .public-fields, .public-submit-card { grid-template-columns: 1fr; }
   .public-fields .full { grid-column: auto; }
 }
+
+.service-options { border: 1px solid #e4dbd3; padding: 12px; margin: 0 0 20px; border-radius: 8px; }
+.service-options legend { font-weight: 700; }
+.service-options label, .visit-items li { display: flex; align-items: center; gap: 10px; padding: 7px; }
+.service-options input { accent-color: var(--accent, #1d563f); }
+.service-options label small, .visit-items li button { margin-left: auto; }
+.visit-items { list-style: none; margin: 0; padding: 0; }
+.visit-items li { border-bottom: 1px solid #e4dbd3; }
+.visit-add, .visit-items button { border: 1px solid currentColor; border-radius: 7px; color: var(--accent); background: transparent; padding: 8px 12px; cursor: pointer; }

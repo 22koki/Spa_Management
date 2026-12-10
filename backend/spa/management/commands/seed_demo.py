@@ -15,6 +15,7 @@ from spa.models import (
     Reminder,
     Room,
     Service,
+    ServiceAddon,
     Skill,
     StaffProfile,
     User,
@@ -161,6 +162,26 @@ class Command(BaseCommand):
                 )
                 service.required_skills.set([skill])
 
+        manicure = Service.objects.get(department=Department.NAILS, name='Gloss Gel Manicure')
+        for option, price, duration in (
+            ('Simple nail art', '400.00', 15),
+            ('Existing gel removal', '650.00', 25),
+        ):
+            ServiceAddon.objects.update_or_create(service=manicure, name=option,
+                                                   defaults={'price': price, 'duration': duration})
+        Service.objects.update_or_create(
+            department=Department.SALON, name='Colour & Finish',
+            defaults={
+                'description': 'Application, processing, rinse and a styled finish.',
+                'duration': 105, 'price': '5800.00', 'cleanup_buffer': 15, 'deposit_percent': 30,
+                'location': location, 'is_active': True, 'stages': [
+                    {'name': 'Colour application', 'minutes': 25, 'processing': False},
+                    {'name': 'Processing', 'minutes': 45, 'processing': True},
+                    {'name': 'Rinse and style', 'minutes': 35, 'processing': False},
+                ],
+            },
+        )[0].required_skills.set([Skill.objects.get(name='Hairstyling')])
+
         today = timezone.localdate()
         booking_specs = (
             ('today_pending', users['client_demo'], services['Swedish Massage'], today, time(11), 'pending'),
@@ -186,15 +207,11 @@ class Command(BaseCommand):
             created[key] = booking
 
         cash_booking = created['tomorrow_cash']
-        Payment.objects.update_or_create(
-            booking=cash_booking,
-            defaults={
-                'amount': cash_booking.service.price,
-                'subtotal': cash_booking.service.price,
-                'method': 'cash',
-                'status': 'pending',
-            },
-        )
+        if not Payment.objects.filter(booking=cash_booking).exists():
+            Payment.objects.create(
+                booking=cash_booking, amount=cash_booking.service.price, subtotal=cash_booking.service.price,
+                method='cash', status='pending',
+            )
         appointment = timezone.make_aware(datetime.combine(cash_booking.date, cash_booking.time))
         Reminder.objects.update_or_create(
             booking=cash_booking,

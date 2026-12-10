@@ -52,14 +52,14 @@ export default function Payments({ user }) {
 
   useEffect(() => { load(); }, []);
 
-  const payableBookings = bookings.filter(item =>
-    !item.is_paid && !payments.some(payment => payment.booking === item.id)
-  );
-  const selectedBooking = bookings.find(item => String(item.id) === String(booking));
-  const subtotal = selectedBooking
-    ? Number(selectedBooking.price) * (paymentType === "deposit" ? Number(selectedBooking.deposit_percent || 0) / 100 : 1)
-    : 0;
-  const estimatedTax = subtotal * Number(business.tax_percent || 0) / 100;
+  const payableBookings = bookings.filter(item => item.checkout?.booking === item.id
+    && item.checkout.billable && !item.checkout.settled && !item.checkout.processing);
+  const selectedBooking = payableBookings.find(item => String(item.id) === String(booking));
+  const checkout = selectedBooking?.checkout;
+  const kind = checkout?.has_deposit ? "balance" : Number(checkout?.deposit) > 0 ? paymentType : "full";
+  const subtotal = checkout ? Number(kind === "deposit" ? checkout.deposit : checkout.balance) : 0;
+  const taxable = kind === "balance" ? Number(checkout?.total || 0) : subtotal;
+  const estimatedTax = Math.max(0, Math.round(taxable * Number(business.tax_percent || 0)) / 100 - Number(checkout?.paid_tax || 0));
   const estimatedTotal = subtotal + estimatedTax + Number(tip || 0);
 
   const submit = async event => {
@@ -70,7 +70,7 @@ export default function Payments({ user }) {
       const response = await createPayment({
         booking,
         method,
-        payment_type: paymentType,
+        payment_type: kind,
         tip: tip || 0,
         phone_number: phone,
         customer_reference: reference,
@@ -81,6 +81,7 @@ export default function Payments({ user }) {
       }
       setMessage(response.data.message || "Payment submitted successfully.");
       setBooking("");
+      setPaymentType("full");
       setReference("");
       await load();
     } catch (error) {
@@ -118,18 +119,26 @@ export default function Payments({ user }) {
         <h2>{isClient ? "Complete a payment" : "Record a reception payment"}</h2>
         <p className="muted">{isClient ? "Final totals are calculated by the server." : "Record a cash or M-PESA Till payment, then verify it in payment history."}</p>
         {message && <p className="message">{message}</p>}
-        <div className="field"><label>Booking</label><select value={booking} onChange={event => setBooking(event.target.value)} required><option value="">Select booking</option>{payableBookings.map(item => <option key={item.id} value={item.id}>#{item.id} · {item.service_name} · {item.date}</option>)}</select></div>
-        {selectedBooking && <div className="payment-type-row"><label><input type="radio" name="paymentType" value="deposit" checked={paymentType === "deposit"} onChange={event => setPaymentType(event.target.value)}/> Deposit ({selectedBooking.deposit_percent}%)</label><label><input type="radio" name="paymentType" value="full" checked={paymentType === "full"} onChange={event => setPaymentType(event.target.value)}/> Full payment</label></div>}
+        <div className="field"><label>Booking</label><select value={booking} onChange={event => setBooking(event.target.value)} required><option value="">Select booking</option>{payableBookings.map(item => <option key={item.id} value={item.id}>#{item.id} · {item.checkout.services.join(" + ")} · {item.date}</option>)}</select></div>
+        {checkout?.has_deposit && <p className="verification-note">
+          Deposit confirmed. The remaining service balance is {formatMoney(checkout.balance, business.currency)} before any remaining tax.
+        </p>}
+        {checkout && !checkout.has_deposit && Number(checkout.deposit) > 0 && <div className="payment-type-row">
+          <label><input type="radio" name="paymentType" value="deposit" checked={kind === "deposit"} onChange={event => setPaymentType(event.target.value)}/>
+            Deposit ({formatMoney(checkout.deposit, business.currency)})</label>
+          <label><input type="radio" name="paymentType" value="full" checked={kind === "full"} onChange={event => setPaymentType(event.target.value)}/>
+            Full payment</label>
+        </div>}
         <div className="payment-methods">{availableMethods.map(option => <label className={method === option.value ? "selected" : ""} key={option.value}><input type="radio" name="method" value={option.value} checked={method === option.value} onChange={event => setMethod(event.target.value)}/><b>{option.label}</b><small>{option.help}</small></label>)}</div>
         {!availableMethods.length && <p className="message">No payment method is configured. Please contact reception.</p>}
         {method === "mpesa_stk" && <div className="field"><label>M-PESA phone number</label><input placeholder="07XX XXX XXX" value={phone} onChange={event => setPhone(event.target.value)} required/></div>}
         {method === "mpesa_till" && <div className="field"><label>M-PESA transaction code</label><input placeholder="e.g. TKA12ABC34" value={reference} onChange={event => setReference(event.target.value.toUpperCase())} required/></div>}
         <div className="field"><label>Tip (optional)</label><input type="number" min="0" step="1" value={tip} onChange={event => setTip(event.target.value)}/></div>
         {selectedBooking && <div className="payment-summary"><span>Subtotal <b>{formatMoney(subtotal, business.currency)}</b></span><span>Tax <b>{formatMoney(estimatedTax, business.currency)}</b></span><strong>Total <b>{formatMoney(estimatedTotal, business.currency)}</b></strong></div>}
-        <button className="submit-button" disabled={submitting || !method || !booking}>{submitting ? "Submitting…" : submitLabel}</button>
+        <button className="submit-button" disabled={submitting || !method || !selectedBooking}>{submitting ? "Submitting…" : submitLabel}</button>
         {(method === "cash" || method === "mpesa_till") && <small className="verification-note">This remains pending until reception verifies the payment.</small>}
       </form>}
-      <section><h2>Payment history</h2><ul className="data-list">{payments.map(payment => <li className="data-card" key={payment.id}><div><b>{payment.receipt_number || `Payment #${payment.id}`}</b><p>Booking #{payment.booking} · {payment.method.replaceAll("_", " ").toUpperCase()} · <span className={`payment-status ${payment.status}`}>{payment.status}</span></p></div><div className="payment-actions"><strong>{formatMoney(payment.amount, business.currency)}</strong>{payment.can_confirm && <button className="verify-button" disabled={confirming === payment.id} onClick={() => confirm(payment)}>{confirming === payment.id ? "Confirming…" : "Mark as paid"}</button>}{payment.status === "paid" && <Link className="receipt-link" to={`/dashboard/receipts/${payment.id}`}>Receipt</Link>}{isClient && payment.status === "pending" && <small>Awaiting staff verification</small>}</div></li>)}</ul>{payments.length === 0 && <div className="panel empty">No payments recorded yet.</div>}</section>
+      <section><h2>Payment history</h2><ul className="data-list">{payments.map(payment => <li className="data-card" key={payment.id}><div><b>{payment.receipt_number || `Payment #${payment.id}`}</b><p>Booking #{payment.booking} · {payment.payment_type} · {payment.method.replaceAll("_", " ").toUpperCase()} · <span className={`payment-status ${payment.status}`}>{payment.status}</span></p></div><div className="payment-actions"><strong>{formatMoney(payment.amount, business.currency)}</strong>{payment.can_confirm && <button className="verify-button" disabled={confirming === payment.id} onClick={() => confirm(payment)}>{confirming === payment.id ? "Confirming…" : "Mark as paid"}</button>}{payment.status === "paid" && <Link className="receipt-link" to={`/dashboard/receipts/${payment.id}`}>Receipt</Link>}{isClient && payment.status === "pending" && <small>Awaiting staff verification</small>}</div></li>)}</ul>{payments.length === 0 && <div className="panel empty">No payments recorded yet.</div>}</section>
     </div>
   </div>;
 }

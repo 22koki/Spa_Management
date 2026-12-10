@@ -1,10 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { createBooking, getServices, login, register, setAuthToken } from "../api/api";
+import { apiErrorMessage, createBooking, createVisit, getServices, login, register, setAuthToken } from "../api/api";
 import BookingSlots from "../components/BookingSlots";
+import { itemQuote, ServiceOptions } from "../components/ServiceOptions";
 import { bookingLink, departmentEntries, departments } from "../departments";
 import { formatMoney, useBusiness } from "../context/BusinessContext";
 import "./PublicBooking.css";
+
+const visitKey = "serenity-booking-visit";
+
+function readVisit() {
+  try {
+    const items = JSON.parse(sessionStorage.getItem(visitKey));
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
 
 export default function PublicBooking({ setToken }) {
   const { department = "spa" } = useParams();
@@ -21,6 +33,8 @@ function DepartmentBooking({ department, setToken }) {
   const [services, setServices] = useState(null);
   const [serviceId, setServiceId] = useState(requestedService);
   const [slot, setSlot] = useState(null);
+  const [selection, setSelection] = useState([]);
+  const [visit, setVisit] = useState(readVisit);
   const [notes, setNotes] = useState("");
   const [phone, setPhone] = useState("");
   const [account, setAccount] = useState({ username: "", password: "", first_name: "", last_name: "", email: "" });
@@ -31,6 +45,11 @@ function DepartmentBooking({ department, setToken }) {
   const isSignedIn = Boolean(localStorage.getItem("token"));
   const catalogue = services?.filter(service => service.department === department) || [];
   const chosen = catalogue.find(service => String(service.id) === serviceId);
+  const quote = chosen ? itemQuote(chosen, selection) : null;
+  const currentItem = chosen && slot ? { ...slot, service: chosen.id, option_ids: selection, notes } : null;
+  const visitTotal = visit.reduce((total, item) => total + item.total, 0) + (quote?.total || 0);
+  const visitDeposit = visit.reduce((total, item) => total + item.deposit, 0) + (quote?.deposit || 0);
+  const canSubmit = (Boolean(currentItem) || visit.length > 0) && (!chosen || Boolean(currentItem));
   const linkedService = services?.find(service => String(service.id) === requestedService);
 
   useEffect(() => {
@@ -46,9 +65,26 @@ function DepartmentBooking({ department, setToken }) {
   }
 
   const updateAccount = event => setAccount({ ...account, [event.target.name]: event.target.value });
+  const updateVisit = items => {
+    setVisit(items);
+    sessionStorage.setItem(visitKey, JSON.stringify(items));
+  };
+
+  const addToVisit = () => {
+    if (!currentItem || visit.length >= 8) return;
+    updateVisit([...visit, {
+      payload: currentItem, name: chosen.name, total: quote.total, deposit: quote.deposit, duration: quote.duration,
+    }]);
+    setServiceId("");
+    setSlot(null);
+    setSelection([]);
+    setNotes("");
+    setError("");
+  };
+
   const submit = async event => {
     event.preventDefault();
-    if (!chosen || !slot) return;
+    if (!canSubmit || (visit.length >= 8 && currentItem)) return;
     setSubmitting(true);
     setError("");
     try {
@@ -63,13 +99,16 @@ function DepartmentBooking({ department, setToken }) {
         setAuthToken(data.access);
         setToken(data.access);
       }
-      const { data } = await createBooking({
-        service: chosen.id, ...slot, notes, whatsapp_phone: phone, whatsapp_reminder: Boolean(phone),
-      });
-      setBooking(data);
+      const items = [...visit.map(item => item.payload), ...(currentItem ? [currentItem] : [])]
+        .sort((left, right) => left.time.localeCompare(right.time));
+      const reminder = { whatsapp_phone: phone, whatsapp_reminder: Boolean(phone) };
+      const { data } = items.length > 1
+        ? await createVisit({ items: items.map((item, index) => index === 0 ? { ...item, ...reminder } : item) })
+        : await createBooking({ ...items[0], ...reminder });
+      setBooking(Array.isArray(data) ? data : [data]);
+      updateVisit([]);
     } catch (requestError) {
-      const data = requestError.response?.data;
-      setError(data && typeof data === "object" ? Object.values(data).flat().join(" ") : "The booking could not be completed.");
+      setError(apiErrorMessage(requestError, "The booking could not be completed."));
     } finally {
       setSubmitting(false);
     }
@@ -85,10 +124,10 @@ function DepartmentBooking({ department, setToken }) {
         key={id} to={bookingLink(id)}>{item.label}</Link>)}
     </nav>
     {booking ? <section className="booking-success">
-      <h1>Appointment requested</h1>
-      <p>{booking.service_name} with {booking.therapist_name} on {booking.date} at {booking.time.slice(0, 5)}.</p>
+      <h1>{booking.length > 1 ? "Visit requested" : "Appointment requested"}</h1>
+      {booking.map(item => <p key={item.id}>{item.service_name} with {item.therapist_name} on {item.date} at {item.time.slice(0, 5)}.</p>)}
       <p>Reception will confirm your appointment.</p>
-      <Link className="public-primary" to={`/dashboard/payments?booking=${booking.id}`}>View payment options</Link>
+      <Link className="public-primary" to={`/dashboard/payments?booking=${booking[0].checkout.booking}`}>View payment options</Link>
       <Link to="/dashboard/bookings">Open my appointments</Link>
     </section> : <>
       <section className="public-booking-hero">
@@ -104,26 +143,46 @@ function DepartmentBooking({ department, setToken }) {
           <div className="public-services">
             {catalogue.map(service => <label className={chosen?.id === service.id ? "selected" : ""} key={service.id}>
               <input type="radio" name="service" value={service.id} checked={chosen?.id === service.id}
-                onChange={event => { setServiceId(event.target.value); setSlot(null); setError(""); }} required/>
+                onChange={event => { setServiceId(event.target.value); setSlot(null); setSelection([]); setError(""); }}/>
               {service.image_url && <img src={service.image_url} alt="" loading="lazy"/>}
               <div><b>{service.name}</b><small>{service.duration} min · {formatMoney(service.price, business.currency)}</small>
                 <p>{service.description}</p></div>
             </label>)}
           </div>
         </section>
-        {chosen && <>
-          <section className="public-form-card">
+        {visit.length > 0 && <section className="public-form-card">
+          <h2>Your visit</h2>
+          <ul className="visit-items">{visit.map((item, index) => <li key={`${item.payload.service}-${index}`}>
+            <span><strong>{item.name}</strong> · {item.payload.date} at {item.payload.time} · {item.duration} min</span>
+            <button type="button" onClick={() => { if (visit.length === 1) setSlot(null); updateVisit(visit.filter((_, position) => position !== index)); }}>Remove</button>
+          </li>)}</ul>
+          <p>Choose another service here or switch departments above to add to this visit.</p>
+        </section>}
+        {chosen && <section className="public-form-card">
             <h2>Choose your appointment</h2>
             {chosen.preparation && <p className="booking-preparation">{chosen.preparation}</p>}
-            <BookingSlots key={chosen.id} service={chosen.id} staffLabel={info.staff} manualTime={department === "spa"} onChange={setSlot}/>
+            {chosen.stages?.length > 0 && <p className="booking-preparation">{chosen.stages.map(stage => `${stage.name} (${stage.minutes} min)`).join(" · ")}</p>}
+            <ServiceOptions service={chosen} selection={selection} currency={business.currency} onChange={value => {
+              setSelection(value);
+              setSlot(null);
+            }}/>
+            <BookingSlots key={`${chosen.id}-${selection.join(",")}-${visit[0]?.payload.date || ""}`}
+              service={chosen.id} staffLabel={info.staff} optionKeys={selection.join(",")}
+              visitDate={visit[0]?.payload.date} manualTime={department === "spa"} onChange={setSlot}/>
             <div className="public-fields booking-notes">
               <label className="full">Appointment notes <span className="optional">Optional</span>
                 <textarea placeholder={info.notes} value={notes} onChange={event => setNotes(event.target.value)}/>
               </label>
-              <label className="full">WhatsApp reminders <span className="optional">Optional</span>
-                <input type="tel" placeholder="+254 712 345 678" value={phone} onChange={event => setPhone(event.target.value)}/>
-              </label>
             </div>
+            {currentItem && <p>{quote.duration} min · {formatMoney(quote.total, business.currency)}</p>}
+            {currentItem && visit.length < 8 && <button className="visit-add" type="button" onClick={addToVisit}>Add to visit and choose another service</button>}
+            {visit.length >= 8 && <p>A visit can contain up to eight services. Remove a service to add another.</p>}
+          </section>}
+        {(chosen || visit.length > 0) && <>
+          <section className="public-form-card public-fields">
+            <label className="full">WhatsApp reminders <span className="optional">Optional</span>
+              <input type="tel" placeholder="+254 712 345 678" value={phone} onChange={event => setPhone(event.target.value)}/>
+            </label>
           </section>
           {!isSignedIn && <section className="public-form-card">
             <h2>{authMode === "register" ? "Your details" : "Welcome back"}</h2>
@@ -145,14 +204,15 @@ function DepartmentBooking({ department, setToken }) {
             </div>
           </section>}
           <section className="public-submit-card">
-            <div><strong>{chosen.name} · {formatMoney(chosen.price, business.currency)}</strong>
-              {Number(chosen.deposit_percent) > 0 && <p>Deposit option {formatMoney(Number(chosen.price) * chosen.deposit_percent / 100, business.currency)}{Number(business.tax_percent) > 0 ? " before tax" : ""}</p>}
+            <div><strong>{visit.length ? "Visit total" : chosen?.name} · {formatMoney(visitTotal, business.currency)}</strong>
+              {visitDeposit > 0 && <p>Deposit option {formatMoney(visitDeposit, business.currency)}</p>}
+              {Number(business.tax_percent) > 0 && <p>Amounts shown before tax.</p>}
               <p>{business.cancellation_policy}</p></div>
             {error && <p className="public-error" role="alert">{error}</p>}
-            <button className="public-primary" disabled={submitting || !slot}>{submitting ? "Sending request…" : "Request appointment"}</button>
+            <button className="public-primary" disabled={submitting || !canSubmit || (visit.length >= 8 && Boolean(currentItem))}>{submitting ? "Sending request…" : visit.length ? "Request visit" : "Request appointment"}</button>
           </section>
         </>}
-        {!chosen && error && <p className="public-error" role="alert">{error}</p>}
+        {!chosen && !visit.length && error && <p className="public-error" role="alert">{error}</p>}
       </form>
     </>}
   </main>;
