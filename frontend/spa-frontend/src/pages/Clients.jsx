@@ -13,6 +13,7 @@ const emptyRecord = {
 
 export default function Clients() {
   const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [profiles, setProfiles] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [search, setSearch] = useState("");
@@ -31,6 +32,8 @@ export default function Clients() {
       setMessage("");
     } catch {
       setMessage("Client records could not be loaded.");
+    } finally {
+      setLoading(false);
     }
   };
   useEffect(() => { load(); }, []);
@@ -79,6 +82,7 @@ export default function Clients() {
       const warning = profile?.allergies || profile?.contraindications;
       return <article className="panel client-card" key={user.id}><div className="client-card-head"><div className="client-avatar">{(user.first_name || user.username).slice(0, 1).toUpperCase()}</div><div><h2>{user.first_name ? `${user.first_name} ${user.last_name}`.trim() : user.username}</h2><span>{user.phone || "No phone"} · {user.email || "No email"}</span></div></div>{warning && <p className="safety-warning">⚠ {profile.allergies && `Allergy: ${profile.allergies}`}{profile.allergies && profile.contraindications && " · "}{profile.contraindications && `Contraindication: ${profile.contraindications}`}</p>}<div className="client-meta"><span><b>{completed.length}</b> completed visits</span><span><b>{profile?.loyalty_points || 0}</b> loyalty points</span></div><p className="visit-line">{visits[0] ? `Last activity: ${visits[0].service_name} · ${visits[0].date} · ${visits[0].status}` : "No appointment history yet"}</p><button className="record-button" onClick={() => edit(user)}>{profile ? "Open safety record" : "Create safety record"}</button></article>;
     })}</div>
-    {!clients.length && <div className="panel empty">No clients match this search.</div>}
+    {loading && <p role="status">Loading clients…</p>}
+    {!loading && !clients.length && <div className="panel empty">No clients match this search.</div>}
   </div>;
 }

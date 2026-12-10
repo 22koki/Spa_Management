@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import (User, Service, Booking, Payment, Location, Room, Skill,
+from .models import (SalonQuote, User, Service, Booking, Payment, Location, Room, Skill,
     ServiceAddon, StaffProfile, Availability, TimeOff, ClientProfile,
     IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department, BarberWalkIn)
 from datetime import datetime, timedelta
@@ -98,7 +98,18 @@ class ServiceSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class SalonQuoteSerializer(serializers.ModelSerializer):
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
+
+    class Meta:
+        model = SalonQuote
+        fields = ('description', 'amount', 'status', 'created_at')
+        read_only_fields = ('status', 'created_at')
+
+
 class BookingSerializer(serializers.ModelSerializer):
+    salon_quote = SalonQuoteSerializer(read_only=True)
+    reference_photo_url = serializers.URLField(required=False, allow_blank=True, max_length=500)
     therapist = serializers.PrimaryKeyRelatedField(queryset=User.objects.all())
     client = serializers.PrimaryKeyRelatedField(read_only=True)
     status = serializers.CharField(read_only=True)
@@ -156,6 +167,9 @@ class BookingSerializer(serializers.ModelSerializer):
         return therapist
 
     def validate(self, attrs):
+        reference = attrs.get('reference_photo_url')
+        if reference and (attrs['service'].department != Department.NAILS or not reference.startswith('https://')):
+            raise serializers.ValidationError({'reference_photo_url': 'Use an HTTPS reference photo link for nail services.'})
         wants_whatsapp = attrs.get('whatsapp_reminder', False)
         whatsapp_phone = attrs.get('whatsapp_phone', '').strip()
         request = self.context.get('request')
@@ -240,7 +254,7 @@ class PaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = '__all__'
-        read_only_fields = ('status', 'provider_reference', 'receipt_number', 'created_at', 'date_paid', 'line_items')
+        read_only_fields = ('status', 'provider_reference', 'receipt_number', 'created_at', 'date_paid', 'line_items', 'refunded_at', 'refund_reference', 'review_reason')
 
     def get_visit_services(self, payment):
         return [item['service'] for item in payment.line_items] if payment.line_items else [
@@ -303,9 +317,32 @@ class StaffProfileSerializer(serializers.ModelSerializer):
 
 
 class AvailabilitySerializer(serializers.ModelSerializer):
-    class Meta: model = Availability; fields = '__all__'
+    class Meta:
+        model = Availability
+        fields = '__all__'
+
+    def validate(self, data):
+        start = data.get('start_time', getattr(self.instance, 'start_time', None))
+        end = data.get('end_time', getattr(self.instance, 'end_time', None))
+        day = data.get('weekday', getattr(self.instance, 'weekday', None))
+        if day > 6 or end <= start:
+            raise serializers.ValidationError('Choose a weekday and an end time after the start time.')
+        return data
+
+
 class TimeOffSerializer(serializers.ModelSerializer):
-    class Meta: model = TimeOff; fields = '__all__'
+    class Meta:
+        model = TimeOff
+        fields = '__all__'
+
+    def validate(self, data):
+        start = data.get('starts_at', getattr(self.instance, 'starts_at', None))
+        end = data.get('ends_at', getattr(self.instance, 'ends_at', None))
+        if end <= start:
+            raise serializers.ValidationError('The end of time off must be after the start.')
+        return data
+
+
 class ClientProfileSerializer(serializers.ModelSerializer):
     client_name = serializers.SerializerMethodField()
     email = serializers.EmailField(source='user.email', read_only=True)
@@ -331,12 +368,16 @@ class WalkInSerializer(serializers.ModelSerializer):
     service_name = serializers.CharField(source='service.name', read_only=True)
     booking_status = serializers.CharField(source='booking.status', read_only=True, default='')
     preferred_barber_name = serializers.SerializerMethodField()
+    estimated_wait_minutes = serializers.SerializerMethodField()
 
     class Meta:
         model = BarberWalkIn
         fields = '__all__'
         read_only_fields = ('status', 'booking', 'joined_at')
         extra_kwargs = {'client': {'required': False}}
+
+    def get_estimated_wait_minutes(self, entry):
+        return self.context.get('wait_estimates', {}).get(entry.pk)
 
     def get_client_name(self, entry):
         return entry.client.get_full_name() or entry.client.username

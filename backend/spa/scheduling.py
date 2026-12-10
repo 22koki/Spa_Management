@@ -71,7 +71,7 @@ def staff_intervals(start, end, stages):
 
 
 class DaySchedule:
-    def __init__(self, service, day, location, practitioners, snapshot=None):
+    def __init__(self, service, day, location, practitioners, snapshot=None, exclude_bookings=()):
         self.service = service
         self.snapshot = snapshot if snapshot is not None else service_snapshot(service, [])
         self.day = day
@@ -84,7 +84,7 @@ class DaySchedule:
         room_ids = [room.pk for room in self.rooms]
         self.staff_busy = defaultdict(list)
         self.room_busy = defaultdict(list)
-        bookings = Booking.objects.filter(date=day).exclude(status='cancelled').filter(
+        bookings = Booking.objects.filter(date=day).exclude(status='cancelled').exclude(pk__in=exclude_bookings).filter(
             Q(therapist_id__in=self.practitioners) | Q(room_id__in=room_ids)
         ).select_related('service')
         for booking in bookings:
@@ -129,7 +129,7 @@ class DaySchedule:
             return None, 'Bookings must be in the future.'
         if cleanup_end.date() != self.day:
             return None, 'This service would finish after the booking day.'
-        if practitioner_id in self.has_schedule and not any(
+        if not any(
             window.start_time <= starts_at and cleanup_end.time() <= window.end_time
             for window in self.work[practitioner_id]
         ):
@@ -165,3 +165,44 @@ class DaySchedule:
                 _, error = self.check(practitioner_id, candidate)
                 if not error:
                     yield {'therapist': practitioner_id, 'time': candidate.isoformat(timespec='minutes')}
+
+
+def estimate_barber_wait(entries, horizon=120):
+    """Estimate the next two hours against bookings and earlier waiting guests."""
+    plans_by_staff = defaultdict(list)
+    plans_by_room = defaultdict(list)
+    estimates = {}
+    for entry in entries:
+        service = entry.service
+        location = service.location
+        if not service.is_active or (location and not location.is_active):
+            continue
+        current = timezone.localtime(timezone=service_timezone(location)).replace(second=0, microsecond=0)
+        today = current.date()
+        people = [person for person in eligible_practitioners(service, location)
+                  if entry.preferred_barber_id in (None, person.pk)]
+        if not people:
+            continue
+        schedule = DaySchedule(service, today, location, people)
+        for person in people:
+            schedule.staff_busy[person.pk].extend(plans_by_staff[(today, person.pk)])
+        for room in schedule.rooms:
+            schedule.room_busy[room.pk].extend(plans_by_room[(today, room.pk)])
+        for minutes in range(0, horizon + 1, 5):
+            candidate = current + timedelta(minutes=minutes)
+            if candidate.date() != today:
+                break
+            for person in people:
+                room, error = schedule.check(person.pk, candidate.time(), immediate=True)
+                if error:
+                    continue
+                start = candidate.replace(tzinfo=None)
+                end = start + timedelta(minutes=service.duration)
+                plans_by_staff[(today, person.pk)].append((start, end))
+                if room:
+                    plans_by_room[(today, room.pk)].append((start, end + timedelta(minutes=service.cleanup_buffer)))
+                estimates[entry.pk] = minutes
+                break
+            if entry.pk in estimates:
+                break
+    return estimates

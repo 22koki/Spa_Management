@@ -1,5 +1,5 @@
 from rest_framework import generics
-from .models import (User, Service, Booking, Payment, Location, Room, Skill,
+from .models import (SalonQuote, User, Service, Booking, Payment, Location, Room, Skill,
     ServiceAddon, StaffProfile, Availability, TimeOff, ClientProfile,
     IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department, Visit, BarberWalkIn)
 from .serializers import *
@@ -20,10 +20,15 @@ import os
 from uuid import uuid4
 from datetime import datetime, timedelta
 from decimal import Decimal
-from django.db.models import Count, Sum, Q
+from django.db.models import Max, Q
 from django.utils import timezone
-from .scheduling import DaySchedule, eligible_practitioners, service_snapshot, service_timezone
-from .checkout import checkout_summary, money, receipt_lines, visit_items, visit_prefetch
+from .scheduling import DaySchedule, eligible_practitioners, estimate_barber_wait, service_snapshot, service_timezone
+from .checkout import checkout_summary, money, receipt_lines, visit_prefetch
+from .reports import ReportFilters, report_response, report_rows
+from .appointment_workflow import (
+    MOVABLE, TRANSITIONS, PRACTITIONER_TRANSITIONS, cancel_reminders, lock_appointments,
+    move_appointments, queue_confirmation, require_notice, start_of,
+)
 
 class IsAdminOrReadOnly(BasePermission):
     def has_permission(self, request, view):
@@ -153,7 +158,7 @@ class BookingListCreate(generics.ListCreateAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        queryset = Booking.objects.select_related('client', 'therapist', 'service', 'visit', 'room').prefetch_related('payments', visit_prefetch())
+        queryset = Booking.objects.select_related('client', 'therapist', 'service', 'visit', 'room', 'salon_quote').prefetch_related('payments', visit_prefetch())
         department = self.request.query_params.get('department')
         if department:
             queryset = queryset.filter(service__department=department)
@@ -384,6 +389,45 @@ class ConfirmPaymentView(APIView):
 
 
 
+class PaymentReviewSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=('reject', 'refund'))
+    reason = serializers.CharField(max_length=500)
+    reference = serializers.CharField(max_length=120, required=False)
+
+
+class ReviewPaymentView(APIView):
+    permission_classes = [IsSpaAdmin]
+
+    @transaction.atomic
+    def post(self, request, pk):
+        form = PaymentReviewSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        action = data['action']
+        payment = get_object_or_404(Payment.objects.select_for_update(), pk=pk)
+        if action == 'refund':
+            if not IsBusinessOwner().has_permission(request, self):
+                raise PermissionDenied('Only management can record a completed refund.')
+            if payment.status == 'refunded':
+                return Response(PaymentSerializer(payment).data)
+            if payment.status != 'paid' or not data.get('reference'):
+                raise ValidationError({'reference': 'Provide a refund reference for a paid payment.'})
+            payment.status = 'refunded'
+            payment.refunded_at = timezone.now()
+            payment.refund_reference = data['reference']
+        else:
+            if payment.status == 'failed' and payment.method in ('cash', 'mpesa_till'):
+                return Response(PaymentSerializer(payment).data)
+            if payment.status != 'pending' or payment.method not in ('cash', 'mpesa_till'):
+                raise ValidationError({'status': 'Only pending manual payments can be rejected.'})
+            payment.status = 'failed'
+        payment.review_reason = data['reason']
+        payment.save(update_fields=['status', 'refunded_at', 'refund_reference', 'review_reason'])
+        AuditEvent.objects.create(actor=request.user, action=f'payment_{action}', object_type='Payment',
+                                  object_id=str(pk), details={'reason': data['reason']})
+        return Response(PaymentSerializer(payment).data)
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def mpesa_callback(request):
@@ -418,7 +462,7 @@ def mpesa_callback(request):
             return Response(status=200)
 
         # Never downgrade an already confirmed payment.
-        if payment.status in ('paid', 'failed'):
+        if payment.status in ('paid', 'failed', 'refunded'):
             return Response(status=200)
 
         if result_code != 0:
@@ -474,7 +518,7 @@ def flutterwave_webhook(request):
     if not expected or not hmac.compare_digest(request.headers.get('verif-hash', ''), expected):
         return Response(status=401)
     data = request.data.get('data', {})
-    payment = Payment.objects.filter(provider_reference=data.get('tx_ref')).first()
+    payment = Payment.objects.filter(method='card', status='processing', provider_reference=data.get('tx_ref')).first()
     if payment and data.get('status') == 'successful':
         try:
             verified = verify_flutterwave(data.get('id')).get('data', {})
@@ -527,99 +571,197 @@ class LocationViewSet(ManagedModelViewSet): queryset=Location.objects.all(); ser
 class RoomViewSet(ManagedModelViewSet): queryset=Room.objects.all(); serializer_class=RoomSerializer
 class SkillViewSet(ManagedModelViewSet): queryset=Skill.objects.all(); serializer_class=SkillSerializer
 class AddonViewSet(ManagedModelViewSet): queryset=ServiceAddon.objects.all(); serializer_class=ServiceAddonSerializer
-class StaffProfileViewSet(ManagedModelViewSet): queryset=StaffProfile.objects.all(); serializer_class=StaffProfileSerializer
-class AvailabilityViewSet(ManagedModelViewSet): queryset=Availability.objects.all(); serializer_class=AvailabilitySerializer
-class TimeOffViewSet(ManagedModelViewSet): queryset=TimeOff.objects.all(); serializer_class=TimeOffSerializer
+class StaffProfileViewSet(ManagedModelViewSet):
+    queryset = StaffProfile.objects.all()
+    serializer_class = StaffProfileSerializer
+    permission_classes = [IsBusinessOwner]
+
+
+class AvailabilityViewSet(ManagedModelViewSet):
+    queryset = Availability.objects.all()
+    serializer_class = AvailabilitySerializer
+    permission_classes = [IsBusinessOwner]
+
+
+class TimeOffViewSet(ManagedModelViewSet):
+    queryset = TimeOff.objects.all()
+    serializer_class = TimeOffSerializer
+    permission_classes = [IsBusinessOwner]
+
+
 class ClientProfileViewSet(ManagedModelViewSet):
-    queryset=ClientProfile.objects.select_related('user').all()
-    serializer_class=ClientProfileSerializer
-    permission_classes=[IsSpaAdmin]
-class IntakeFormViewSet(ManagedModelViewSet): queryset=IntakeForm.objects.all(); serializer_class=IntakeFormSerializer
-class ReminderViewSet(ManagedModelViewSet): queryset=Reminder.objects.all(); serializer_class=ReminderSerializer
-class SubscriptionViewSet(ManagedModelViewSet): queryset=Subscription.objects.all(); serializer_class=SubscriptionSerializer
+    queryset = ClientProfile.objects.select_related('user').all()
+    serializer_class = ClientProfileSerializer
+    permission_classes = [IsSpaAdmin]
+
+
+class IntakeFormViewSet(ManagedModelViewSet):
+    queryset = IntakeForm.objects.all()
+    serializer_class = IntakeFormSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        queryset = self.queryset
+        if user.is_staff or user.role in ('admin', 'owner', 'manager'):
+            return queryset
+        if user.role in ('therapist', 'practitioner'):
+            return queryset.filter(booking__therapist=user)
+        return queryset.filter(client=user)
+
+
+class ReminderViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = ReminderSerializer
+    permission_classes = [IsSpaAdmin]
+    queryset = Reminder.objects.all()
+
+
+class SubscriptionViewSet(ManagedModelViewSet):
+    queryset = Subscription.objects.all()
+    serializer_class = SubscriptionSerializer
+    permission_classes = [IsBusinessOwner]
+
 
 class AuditEventViewSet(viewsets.ReadOnlyModelViewSet):
     queryset=AuditEvent.objects.select_related('actor').all().order_by('-created_at')
     serializer_class=AuditEventSerializer; permission_classes=[IsSpaAdmin]
 
+class BookingStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Booking.STATUS_CHOICES)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default='')
+    cancel_visit = serializers.BooleanField(default=False)
+
+
 @api_view(['PATCH'])
 @permission_classes([IsAuthenticated])
+@transaction.atomic
 def booking_status(request, pk):
-    booking=get_object_or_404(Booking, pk=pk)
-    allowed={'booked','confirmed','arrived','completed','cancelled','no_show'}
-    new_status=request.data.get('status')
-    if new_status not in allowed: return Response({'status':['Invalid appointment status.']}, status=400)
-    user=request.user
-    if not (user.is_staff or user.role in ('admin','owner','manager','receptionist') or
-            (user.role in ('therapist','practitioner') and booking.therapist_id==user.id) or
-            (user.role=='client' and booking.client_id==user.id and new_status=='cancelled')):
+    booking = get_object_or_404(Booking, pk=pk)
+    form = BookingStatusSerializer(data=request.data)
+    form.is_valid(raise_exception=True)
+    new_status = form.validated_data['status']
+    user = request.user
+    staff = IsSpaAdmin().has_permission(request, None)
+    customer = user.role == 'client' and booking.client_id == user.id and not staff
+    practitioner = user.role in ('therapist', 'practitioner') and booking.therapist_id == user.id
+    if not (staff or practitioner or (customer and new_status == 'cancelled')):
         raise PermissionDenied('You cannot change this appointment.')
-    if booking.status == 'cancelled' and new_status != 'cancelled':
-        raise ValidationError({'status': 'Create a new appointment to restore a cancelled booking.'})
-    if user.role == 'client' and not user.is_staff:
-        business = BusinessSettings.objects.get_or_create(pk=1)[0]
-        business_timezone = service_timezone(booking.location)
-        first = min(visit_items(booking), key=lambda item: (item.date, item.time))
-        appointment = timezone.make_aware(datetime.combine(first.date, first.time), business_timezone)
-        if appointment - timezone.now() < timedelta(hours=business.cancellation_hours):
-            return Response({
-                'status': [
-                    f'Online cancellation closes {business.cancellation_hours} hours before the appointment. Please contact reception.'
-                ]
-            }, status=400)
-    if booking.visit_id and new_status == 'cancelled':
-        with transaction.atomic():
-            Visit.objects.select_for_update().get(pk=booking.visit_id)
-            if user.role != 'client' and request.data.get('cancel_visit') is not True and any(
-                payment.status in ('pending', 'processing', 'paid')
-                for item in visit_items(booking) for payment in item.payments.all()
-            ):
-                raise ValidationError({'status': 'This visit has a payment. Cancel the entire visit or settle it before changing its services.'})
-            if user.role == 'client' or request.data.get('cancel_visit') is True:
-                booking.visit.appointments.update(status='cancelled', cancellation_reason=request.data.get('reason', ''))
-                AuditEvent.objects.create(actor=user, action='cancelled visit', object_type='Visit', object_id=str(booking.visit_id))
-                booking.refresh_from_db()
-                return Response(BookingSerializer(booking, context={'request': request}).data)
-    booking.status=new_status
-    if new_status=='cancelled': booking.cancellation_reason=request.data.get('reason','')
-    booking.save(update_fields=['status','cancellation_reason'])
-    AuditEvent.objects.create(actor=user, action=f'booking_{new_status}', object_type='Booking', object_id=str(booking.pk))
+    rows = lock_appointments(booking)
+    booking = next(item for item in rows if item.pk == pk)
+    choices = TRANSITIONS if staff or customer else PRACTITIONER_TRANSITIONS
+    if new_status not in choices.get(booking.status, ()):
+        raise ValidationError({'status': 'This action is not available for the current appointment status.'})
+    if new_status == 'no_show' and timezone.make_aware(start_of(booking), service_timezone(booking.location)) > timezone.now():
+        raise ValidationError({'status': 'A no-show can only be recorded after the appointment time.'})
+    if new_status == 'cancelled':
+        whole_visit = booking.visit_id and (customer or form.validated_data['cancel_visit'])
+        targets = rows if whole_visit else [booking]
+        if customer:
+            require_notice(targets)
+        if any(item.status not in MOVABLE and item.status != 'cancelled' for item in targets):
+            raise ValidationError({'status': 'An appointment that has started cannot be cancelled.'})
+        if booking.visit_id and not whole_visit and Payment.objects.filter(
+            booking__visit_id=booking.visit_id, status__in=('pending', 'processing', 'paid')
+        ).exists():
+            raise ValidationError({'status': 'Cancel the entire visit to retain its checkout record.'})
+        target_ids = [item.pk for item in targets]
+        Booking.objects.filter(pk__in=target_ids).update(
+            status='cancelled', cancellation_reason=form.validated_data['reason']
+        )
+        cancel_reminders(target_ids)
+        booking.refresh_from_db()
+    else:
+        booking.status = new_status
+        booking.save(update_fields=['status'])
+        if new_status == 'confirmed':
+            queue_confirmation(booking)
+        elif new_status in ('no_show', 'completed'):
+            cancel_reminders([booking.pk])
+    AuditEvent.objects.create(actor=user, action=f'booking_{new_status}', object_type='Booking', object_id=str(pk))
     return Response(BookingSerializer(booking, context={'request': request}).data)
+
+
+class MoveAppointmentSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    time = serializers.TimeField()
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def reschedule_booking(request, pk):
+    booking = get_object_or_404(Booking, pk=pk)
+    staff = IsSpaAdmin().has_permission(request, None)
+    if not staff and (request.user.role != 'client' or booking.client_id != request.user.id):
+        raise PermissionDenied('You cannot reschedule this appointment.')
+    form = MoveAppointmentSerializer(data=request.data)
+    form.is_valid(raise_exception=True)
+    rows = lock_appointments(booking)
+    booking = next(item for item in rows if item.pk == pk)
+    if not staff:
+        require_notice(rows)
+    move_appointments(rows, booking, form.validated_data['date'], form.validated_data['time'])
+    AuditEvent.objects.create(actor=request.user, action='booking_rescheduled', object_type='Booking',
+                              object_id=str(pk), details={'appointments': [item.pk for item in rows]})
+    return Response(BookingSerializer(booking, context={'request': request}).data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def salon_quote(request, pk):
+    booking = get_object_or_404(Booking.objects.select_for_update(), pk=pk)
+    staff = IsSpaAdmin().has_permission(request, None)
+    if not staff and (request.user.role != 'client' or booking.client_id != request.user.id):
+        raise PermissionDenied('You cannot change this quote.')
+    if booking.service.department != Department.SALON or booking.status != 'completed':
+        raise ValidationError({'quote': 'Complete the salon consultation before offering a quote.'})
+    if staff:
+        existing = SalonQuote.objects.filter(booking=booking).first()
+        if existing and existing.status == 'accepted':
+            raise ValidationError({'quote': 'The customer has accepted this quote.'})
+        form = SalonQuoteSerializer(existing, data=request.data)
+        form.is_valid(raise_exception=True)
+        quote = form.save(booking=booking, status='offered')
+    else:
+        quote = get_object_or_404(SalonQuote, booking=booking)
+        decision = request.data.get('decision')
+        if decision not in ('accepted', 'declined') or quote.status != 'offered':
+            raise ValidationError({'quote': 'Only an open quote can be accepted or declined.'})
+        quote.status = decision
+        quote.save(update_fields=['status'])
+    AuditEvent.objects.create(actor=request.user, action=f'salon_quote_{quote.status}', object_type='Booking', object_id=str(pk))
+    return Response(SalonQuoteSerializer(quote).data)
+
 
 @api_view(['GET'])
 @permission_classes([IsSpaAdmin])
 def dashboard_report(request):
-    zone = service_timezone()
-    today = timezone.localdate(timezone=zone)
-    start = timezone.make_aware(datetime.combine(today, datetime.min.time()), zone)
-    bookings = Booking.objects.filter(date=today)
-    payments = Payment.objects.filter(status='paid', date_paid__gte=start, date_paid__lt=start + timedelta(days=1))
-    sales = payments.aggregate(total=Sum('amount'))['total'] or 0
-    bookings_by_department = {row['service__department']: row['total'] for row in
-                              bookings.values('service__department').annotate(total=Count('id'))}
-    sales_by_department = {department: Decimal('0.00') for department in Department.values}
-    for payment in payments.select_related('booking__service'):
-        lines = payment.line_items or [
-            {'department': payment.booking.service.department, 'amount': payment.amount},
-        ]
-        for line in lines:
-            sales_by_department[line['department']] += Decimal(line['amount'])
-    completed=bookings.filter(status='completed').count()
-    no_shows=bookings.filter(status='no_show').count()
-    practitioners=User.objects.filter(role__in=('therapist','practitioner'), is_active=True).count()
-    attention=[
-        {'kind':'unconfirmed','count':bookings.filter(status__in=('pending','booked')).count(),'label':'appointments need confirmation'},
-        {'kind':'no_show','count':no_shows,'label':'no-shows today'},
-        {'kind':'rebooking','count':Booking.objects.filter(status='completed',date__lte=today-timedelta(days=28)).values('client').distinct().count(),'label':'clients due for rebooking'},
-    ]
-    return Response({'date':today,'sales':sales,'appointments':bookings.count(),'completed':completed,
-        'no_shows':no_shows,'staff_utilization':round((bookings.exclude(status='cancelled').count()/(practitioners*8))*100,1) if practitioners else 0,
-        'attention': attention,
-        'departments': [
-            {'id': department, 'label': label, 'appointments': bookings_by_department.get(department, 0),
-             'sales': sales_by_department.get(department, 0)}
-            for department, label in Department.choices
-        ]})
+    form = ReportFilters(data=request.query_params)
+    form.is_valid(raise_exception=True)
+    filters = form.validated_data
+    bookings, departments, scheduled, booked = report_rows(filters)
+    today = timezone.localdate(timezone=service_timezone())
+    no_shows = sum(item.status == 'no_show' for item in bookings)
+    upcoming = Booking.objects.filter(date__gte=today, status__in=('pending', 'booked', 'confirmed', 'arrived'))
+    due = Booking.objects.filter(status='completed').exclude(client_id__in=upcoming.values('client_id')).values('client_id')
+    due = due.annotate(last_visit=Max('date')).filter(last_visit__lte=today - timedelta(days=28))
+    data = {
+        'date': today, 'start': filters['start'], 'end': filters['end'],
+        'sales': sum(row['sales'] for row in departments),
+        'gross': sum(row['gross'] for row in departments),
+        'refunds': sum(row['refunds'] for row in departments),
+        'appointments': len(bookings), 'completed': sum(item.status == 'completed' for item in bookings),
+        'no_shows': no_shows, 'scheduled_minutes': round(scheduled), 'booked_minutes': round(booked),
+        'staff_utilization': round(booked / scheduled * 100, 1) if scheduled else 0,
+        'attention': [
+            {'kind': 'unconfirmed', 'count': sum(item.status in ('pending', 'booked') for item in bookings),
+             'label': 'appointments need confirmation'},
+            {'kind': 'no_show', 'count': no_shows, 'label': 'no-shows in this period'},
+            {'kind': 'rebooking', 'count': due.count(), 'label': 'clients due for rebooking'},
+        ],
+        'departments': departments,
+    }
+    return report_response(data, filters['download']) if filters['download'] else Response(data)
 
 
 class WalkInListCreate(generics.ListCreateAPIView):
@@ -628,9 +770,15 @@ class WalkInListCreate(generics.ListCreateAPIView):
 
     def get_queryset(self):
         today = timezone.localdate(timezone=service_timezone())
-        return BarberWalkIn.objects.select_related('client', 'preferred_barber', 'booking', 'service').filter(
+        return BarberWalkIn.objects.select_related('client', 'preferred_barber', 'booking', 'service__location').filter(
             Q(status=BarberWalkIn.Status.WAITING) | Q(booking__date=today),
         ).order_by('joined_at', 'pk')
+
+    def list(self, request, *args, **kwargs):
+        entries = list(self.get_queryset())
+        waiting = [entry for entry in entries if entry.status == BarberWalkIn.Status.WAITING]
+        context = {**self.get_serializer_context(), 'wait_estimates': estimate_barber_wait(waiting[:25])}
+        return Response(self.get_serializer(entries, many=True, context=context).data)
 
     @transaction.atomic
     def perform_create(self, serializer):

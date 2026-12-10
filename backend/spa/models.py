@@ -20,6 +20,7 @@ class BusinessSettings(models.Model):
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=30, blank=True)
     whatsapp_number = models.CharField(max_length=30, blank=True)
+    mpesa_till_number = models.CharField(max_length=24, blank=True)
     address = models.CharField(max_length=255, blank=True)
     currency = models.CharField(max_length=3, default='KES')
     timezone = models.CharField(max_length=60, default='Africa/Nairobi')
@@ -121,6 +122,7 @@ class Booking(models.Model):
     room = models.ForeignKey(Room, null=True, blank=True, on_delete=models.SET_NULL, related_name='bookings')
     location = models.ForeignKey(Location, null=True, blank=True, on_delete=models.SET_NULL, related_name='bookings')
     notes = models.TextField(blank=True)
+    reference_photo_url = models.URLField(blank=True, max_length=500)
     cancellation_reason = models.TextField(blank=True)
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
@@ -156,7 +158,7 @@ class Booking(models.Model):
 
 # Payments
 class Payment(models.Model):
-    STATUS_CHOICES = [('pending', 'Pending verification'), ('processing', 'Processing'), ('paid', 'Paid'), ('failed', 'Failed')]
+    STATUS_CHOICES = [('pending', 'Pending verification'), ('processing', 'Processing'), ('paid', 'Paid'), ('failed', 'Failed'), ('refunded', 'Refunded')]
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='payments')
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     method = models.CharField(max_length=20, choices=[
@@ -172,6 +174,9 @@ class Payment(models.Model):
     receipt_number = models.CharField(max_length=40, blank=True, unique=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     date_paid = models.DateTimeField(blank=True, null=True)
+    refunded_at = models.DateTimeField(blank=True, null=True)
+    refund_reference = models.CharField(max_length=120, blank=True)
+    review_reason = models.CharField(max_length=500, blank=True)
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     discount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     tax = models.DecimalField(max_digits=10, decimal_places=2, default=0)
@@ -190,7 +195,7 @@ class Payment(models.Model):
 
     def mark_paid(self, provider_reference=''):
         from django.utils import timezone
-        if self.status == 'paid':
+        if self.status in ('paid', 'refunded'):
             return
         self.status = 'paid'
         self.date_paid = timezone.now()
@@ -285,3 +290,13 @@ class BarberWalkIn(models.Model):
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.WAITING)
     notes = models.TextField(blank=True)
     joined_at = models.DateTimeField(auto_now_add=True)
+
+
+class SalonQuote(models.Model):
+    booking = models.OneToOneField(Booking, on_delete=models.PROTECT, related_name='salon_quote')
+    description = models.CharField(max_length=500)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(max_length=12, default='offered', choices=[
+        ('offered', 'Offered'), ('accepted', 'Accepted'), ('declined', 'Declined'),
+    ])
+    created_at = models.DateTimeField(auto_now_add=True)

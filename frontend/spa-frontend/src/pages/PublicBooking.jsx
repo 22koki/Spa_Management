@@ -37,6 +37,7 @@ function DepartmentBooking({ department, setToken }) {
   const [selection, setSelection] = useState([]);
   const [visit, setVisit] = useState(readVisit);
   const [notes, setNotes] = useState("");
+  const [referencePhoto, setReferencePhoto] = useState("");
   const [phone, setPhone] = useState("");
   const [account, setAccount] = useState({ username: "", password: "", first_name: "", last_name: "", email: "" });
   const [authMode, setAuthMode] = useState("register");
@@ -47,7 +48,7 @@ function DepartmentBooking({ department, setToken }) {
   const catalogue = services?.filter(service => service.department === department) || [];
   const chosen = catalogue.find(service => String(service.id) === serviceId);
   const quote = chosen ? itemQuote(chosen, selection) : null;
-  const currentItem = chosen && slot ? { ...slot, service: chosen.id, option_ids: selection, notes } : null;
+  const currentItem = chosen && slot ? { ...slot, service: chosen.id, option_ids: selection, notes, reference_photo_url: department === "nails" ? referencePhoto.trim() : "" } : null;
   const visitTotal = visit.reduce((total, item) => total + item.total, 0) + (quote?.total || 0);
   const visitDeposit = visit.reduce((total, item) => total + item.deposit, 0) + (quote?.deposit || 0);
   const canSubmit = (Boolean(currentItem) || visit.length > 0) && (!chosen || Boolean(currentItem));
@@ -80,6 +81,7 @@ function DepartmentBooking({ department, setToken }) {
     setSlot(null);
     setSelection([]);
     setNotes("");
+    setReferencePhoto("");
     setError("");
   };
 
@@ -102,7 +104,7 @@ function DepartmentBooking({ department, setToken }) {
       }
       const items = [...visit.map(item => item.payload), ...(currentItem ? [currentItem] : [])]
         .sort((left, right) => left.time.localeCompare(right.time));
-      const reminder = { whatsapp_phone: phone, whatsapp_reminder: Boolean(phone) };
+      const reminder = { whatsapp_phone: phone, whatsapp_reminder: Boolean(phone && business.payment_methods?.whatsapp_automatic) };
       const { data } = items.length > 1
         ? await createVisit({ items: items.map((item, index) => index === 0 ? { ...item, ...reminder } : item) })
         : await createBooking({ ...items[0], ...reminder });
@@ -115,7 +117,7 @@ function DepartmentBooking({ department, setToken }) {
     }
   };
 
-  return <main className={`public-booking department-${department}`}>
+  return <main className={`public-booking department-${department}${!booking && (chosen || visit.length) ? " has-mobile-summary" : ""}`}>
     <header className="public-nav">
       <Link to="/book" className="public-brand"><span aria-hidden="true">♢</span><div><b>{business.name}</b><small>{business.tagline}</small></div></Link>
       <Link to={isSignedIn ? "/dashboard/bookings" : "/login"}>{isSignedIn ? "My appointments" : "Sign in"}</Link>
@@ -162,7 +164,7 @@ function DepartmentBooking({ department, setToken }) {
           </li>)}</ul>
           <p>Choose another service here or switch departments above to add to this visit.</p>
         </section>}
-        {chosen && <section className="public-form-card">
+        {chosen && <section className="public-form-card" id="appointment-options">
             <h2>Choose your appointment</h2>
             {chosen.preparation && <p className="booking-preparation">{chosen.preparation}</p>}
             {chosen.stages?.length > 0 && <p className="booking-preparation">{chosen.stages.map(stage => `${stage.name} (${stage.minutes} min)`).join(" · ")}</p>}
@@ -172,8 +174,11 @@ function DepartmentBooking({ department, setToken }) {
             }}/>
             <BookingSlots key={`${chosen.id}-${selection.join(",")}-${visit[0]?.payload.date || ""}`}
               service={chosen.id} staffLabel={info.staff} optionKeys={selection.join(",")}
-              visitDate={visit[0]?.payload.date} manualTime={department === "spa"} onChange={setSlot}/>
+              visitDate={visit[0]?.payload.date} onChange={setSlot}/>
             <div className="public-fields booking-notes">
+              {department === "nails" && <label className="full">Nail reference photo (optional)
+                <input type="url" maxLength={500} value={referencePhoto} onChange={event => setReferencePhoto(event.target.value)} placeholder="https://…"/>
+              </label>}
               <label className="full">Appointment notes <span className="optional">Optional</span>
                 <textarea placeholder={info.notes} value={notes} onChange={event => setNotes(event.target.value)}/>
               </label>
@@ -183,8 +188,16 @@ function DepartmentBooking({ department, setToken }) {
             {visit.length >= 8 && <p>A visit can contain up to eight services. Remove a service to add another.</p>}
           </section>}
         {(chosen || visit.length > 0) && <>
-          <section className="public-form-card public-fields">
-            <label className="full">WhatsApp reminders <span className="optional">Optional</span>
+          <aside className="mobile-visit-summary" aria-label="Booking summary">
+            <div><strong>{chosen?.name || `${visit.length} service${visit.length === 1 ? "" : "s"}`}</strong>
+              <span>{formatMoney(visitTotal, business.currency)}{visitDeposit > 0 ? ` · Deposit ${formatMoney(visitDeposit, business.currency)}` : ""}</span>
+            </div>
+            <a href={chosen && !slot ? "#appointment-options" : "#review-visit"}>
+              {chosen && !slot ? "Choose time" : "Review"}
+            </a>
+          </aside>
+          <section className="public-form-card public-fields" id="review-visit">
+            <label className="full">{business.payment_methods?.whatsapp_automatic ? "WhatsApp reminders" : "Contact phone"} <span className="optional">Optional</span>
               <input type="tel" placeholder="+254 712 345 678" value={phone} onChange={event => setPhone(event.target.value)}/>
             </label>
           </section>

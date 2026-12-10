@@ -182,3 +182,22 @@
 .visit-items { list-style: none; margin: 0; padding: 0; }
 .visit-items li { border-bottom: 1px solid #e4dbd3; }
 .visit-add, .visit-items button { border: 1px solid currentColor; border-radius: 7px; color: var(--accent); background: transparent; padding: 8px 12px; cursor: pointer; }
+
+.mobile-visit-summary { display: none; }
+@media (max-width: 640px) {
+  .public-booking-hero { min-height: 0; }
+  .public-booking-hero::after { min-height: 135px; }
+  .public-booking-hero h1 { font-size: clamp(31px, 8vw, 42px); margin: 10px 0; }
+  .public-booking-hero > div { padding: 23px 20px; }
+  .public-booking-hero .department-cta { margin-top: 14px; }
+  .has-mobile-summary { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .mobile-visit-summary {
+    position: fixed; inset: auto 0 0; z-index: 9; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid #ddd3cc; background: #fffdfa; box-shadow: 0 -4px 20px #17241f17;
+  }
+  .mobile-visit-summary div { min-width: 0; display: grid; gap: 3px; }
+  .mobile-visit-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-visit-summary span { font-size: 12px; }
+  .mobile-visit-summary a { flex-shrink: 0; padding: 12px; border-radius: 8px; color: #fff; background: var(--accent); text-decoration: none; }
+}

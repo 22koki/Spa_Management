@@ -117,7 +117,7 @@ export default function Dashboard() {
         <Route path="settings" element={canManage ? <BusinessSettings/> : <Navigate to="/dashboard" replace/>}/>
         <Route path="*" element={<Navigate to="/dashboard" replace/>}/>
       </Routes>
-      <WhatsAppContact />
+      {user.role === "client" && <WhatsAppContact />}
     </main>
   </div>;
 }
