@@ -49,7 +49,15 @@ class Location(models.Model):
     is_active = models.BooleanField(default=True)
     def __str__(self): return self.name
 
+class Department(models.TextChoices):
+    SPA = 'spa', 'Spa'
+    BARBER = 'barber', 'Barber Shop'
+    NAILS = 'nails', 'Nail Parlour'
+    SALON = 'salon', 'Hair Salon'
+
+
 class Room(models.Model):
+    department = models.CharField(max_length=12, choices=Department.choices, default=Department.SPA)
     location = models.ForeignKey(Location, on_delete=models.CASCADE, related_name='rooms')
     name = models.CharField(max_length=100)
     equipment = models.TextField(blank=True)
@@ -65,6 +73,9 @@ class Skill(models.Model):
 
 # Services
 class Service(models.Model):
+    department = models.CharField(max_length=12, choices=Department.choices, default=Department.SPA)
+    image_url = models.URLField(blank=True)
+    is_active = models.BooleanField(default=True)
     name = models.CharField(max_length=100)
     description = models.TextField()
     duration = models.IntegerField(help_text="Duration in minutes")
@@ -155,7 +166,12 @@ class ServiceAddon(models.Model):
     duration = models.PositiveIntegerField(default=0)
     price = models.DecimalField(max_digits=10, decimal_places=2)
 
+def default_staff_departments():
+    return [Department.SPA.value]
+
+
 class StaffProfile(models.Model):
+    departments = models.JSONField(default=default_staff_departments)
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='staff_profile')
     locations = models.ManyToManyField(Location, blank=True, related_name='staff')
     skills = models.ManyToManyField(Skill, blank=True, related_name='staff')

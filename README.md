@@ -31,6 +31,19 @@ The first release is intentionally focused on workflows that make or protect rev
 - Multi-location models even when the first release exposes one main location
 - Idempotent presentation data command
 
+## Departments
+
+Spa, Barber Shop, Nail Parlour and Hair Salon share a business, client list, reception calendar and payments. Their booking pages are `/book`, `/book/barber`, `/book/nails` and `/book/salon`. Existing services and rooms start in Spa after migration.
+
+To set up a department:
+
+1. Under **Team & Resources**, add a location, department-specific chairs or stations, staff assignments and skills, and working hours.
+2. Under **Services**, add a service to the department, choose its location and required skills, and set prices, durations, buffers and deposits. A service can have its own photo URL.
+3. Open its booking page or use **Appointments → Book for a client** at reception. Published slots require scheduled staff hours. If no stations or rooms are configured for that department at a location, availability is based on staff time.
+4. Use **Today** for department totals and **Payments** for reception cash or M-PESA Till payments and receipts.
+
+The demo command includes sample menus and scheduled staff for all four departments. Booking-page photography includes [Barber Shop](https://www.pexels.com/photo/1813272/), [Nail Parlour](https://www.pexels.com/photo/pink-manicure-939836/) and [Hair Salon](https://www.pexels.com/photo/woman-with-black-braided-hair-8422334/) photos from Pexels.
+
 ## Technology
 
 - Backend: Python 3.10+, Django 5.2, Django REST Framework, Simple JWT

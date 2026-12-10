@@ -26,10 +26,12 @@ export default function Payments({ user }) {
   const [confirming, setConfirming] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const isClient = user?.role === "client";
+  const canRecord = user?.is_staff || ["owner", "manager", "admin", "receptionist"].includes(user?.role);
 
   const availableMethods = useMemo(
-    () => options.filter(option => business.payment_methods?.[option.value]),
-    [business.payment_methods],
+    () => options.filter(option => business.payment_methods?.[option.value]
+      && (isClient || ["cash", "mpesa_till"].includes(option.value))),
+    [business.payment_methods, isClient],
   );
 
   useEffect(() => {
@@ -51,9 +53,7 @@ export default function Payments({ user }) {
   useEffect(() => { load(); }, []);
 
   const payableBookings = bookings.filter(item =>
-    !item.is_paid && !payments.some(payment =>
-      payment.booking === item.id && ["pending", "processing"].includes(payment.status)
-    )
+    !item.is_paid && !payments.some(payment => payment.booking === item.id)
   );
   const selectedBooking = bookings.find(item => String(item.id) === String(booking));
   const subtotal = selectedBooking
@@ -114,9 +114,9 @@ export default function Payments({ user }) {
   return <div className="page">
     <div className="page-header"><div><span className="eyebrow">SIMPLE & SECURE</span><h1>Payments</h1></div></div>
     <div className="payment-layout">
-      {isClient ? <form className="panel booking-form" onSubmit={submit}>
-        <h2>Complete a payment</h2>
-        <p className="muted">Only payment methods that are ready for this spa are shown. Final totals are calculated by the server.</p>
+      {(isClient || canRecord) && <form className="panel booking-form" onSubmit={submit}>
+        <h2>{isClient ? "Complete a payment" : "Record a reception payment"}</h2>
+        <p className="muted">{isClient ? "Final totals are calculated by the server." : "Record a cash or M-PESA Till payment, then verify it in payment history."}</p>
         {message && <p className="message">{message}</p>}
         <div className="field"><label>Booking</label><select value={booking} onChange={event => setBooking(event.target.value)} required><option value="">Select booking</option>{payableBookings.map(item => <option key={item.id} value={item.id}>#{item.id} · {item.service_name} · {item.date}</option>)}</select></div>
         {selectedBooking && <div className="payment-type-row"><label><input type="radio" name="paymentType" value="deposit" checked={paymentType === "deposit"} onChange={event => setPaymentType(event.target.value)}/> Deposit ({selectedBooking.deposit_percent}%)</label><label><input type="radio" name="paymentType" value="full" checked={paymentType === "full"} onChange={event => setPaymentType(event.target.value)}/> Full payment</label></div>}
@@ -128,7 +128,7 @@ export default function Payments({ user }) {
         {selectedBooking && <div className="payment-summary"><span>Subtotal <b>{formatMoney(subtotal, business.currency)}</b></span><span>Tax <b>{formatMoney(estimatedTax, business.currency)}</b></span><strong>Total <b>{formatMoney(estimatedTotal, business.currency)}</b></strong></div>}
         <button className="submit-button" disabled={submitting || !method || !booking}>{submitting ? "Submitting…" : submitLabel}</button>
         {(method === "cash" || method === "mpesa_till") && <small className="verification-note">This remains pending until reception verifies the payment.</small>}
-      </form> : <section className="panel verification-panel"><span className="eyebrow">STAFF CHECKOUT</span><h2>Verify payments</h2><p className="muted">Confirm cash and Till payments only after checking the money or transaction code. Gateway payments update through verified callbacks.</p>{message && <p className="message">{message}</p>}</section>}
+      </form>}
       <section><h2>Payment history</h2><ul className="data-list">{payments.map(payment => <li className="data-card" key={payment.id}><div><b>{payment.receipt_number || `Payment #${payment.id}`}</b><p>Booking #{payment.booking} · {payment.method.replaceAll("_", " ").toUpperCase()} · <span className={`payment-status ${payment.status}`}>{payment.status}</span></p></div><div className="payment-actions"><strong>{formatMoney(payment.amount, business.currency)}</strong>{payment.can_confirm && <button className="verify-button" disabled={confirming === payment.id} onClick={() => confirm(payment)}>{confirming === payment.id ? "Confirming…" : "Mark as paid"}</button>}{payment.status === "paid" && <Link className="receipt-link" to={`/dashboard/receipts/${payment.id}`}>Receipt</Link>}{isClient && payment.status === "pending" && <small>Awaiting staff verification</small>}</div></li>)}</ul>{payments.length === 0 && <div className="panel empty">No payments recorded yet.</div>}</section>
     </div>
   </div>;

@@ -14,9 +14,9 @@ import Clients from "./Clients";
 import WhatsAppContact from "../components/WhatsAppContact";
 
 const links = {
-  owner: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Rooms"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
-  manager: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Rooms"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
-  admin: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Rooms"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  owner: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  manager: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
+  admin: [["operations", "!", "Today"], ["services", "✦", "Services"], ["bookings", "▤", "Appointments"], ["team", "♙", "Team & Resources"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"], ["settings", "⚙", "Settings"]],
   receptionist: [["operations", "!", "Today"], ["bookings", "▤", "Appointments"], ["clients", "◎", "Clients"], ["payments", "▭", "Payments"]],
   therapist: [["bookings", "▤", "My schedule"], ["services", "✦", "Services"]],
   practitioner: [["bookings", "▤", "My schedule"], ["services", "✦", "Services"]],
@@ -63,12 +63,12 @@ export default function Dashboard() {
 
 function Home({ user, business }) {
   const [services, setServices] = useState([]);
-  useEffect(() => { getServices().then(response => setServices(response.data.slice(0, 3))).catch(() => {}); }, []);
+  useEffect(() => { getServices("spa").then(response => setServices(response.data.slice(0, 3))).catch(() => {}); }, []);
   const name = user.first_name || user.username;
   const isClient = user.role === "client";
   const destination = isClient ? "/dashboard/book" : ["therapist", "practitioner"].includes(user.role) ? "/dashboard/bookings" : "/dashboard/operations";
   const heroStyle = business.hero_image_url ? { backgroundImage: `linear-gradient(90deg,rgba(5,29,23,.95),rgba(6,27,22,.5) 48%,transparent 75%),url('${business.hero_image_url}')` } : undefined;
-  return <><section className="hero" style={heroStyle}><div><small>{isClient ? "WELLNESS LIVES HERE" : "YOUR SPA, IN FOCUS"}</small><h1>Welcome back, {name}</h1><p>{isClient ? "Take time for what matters most—you.\nRelax. Reconnect. Be well." : "See what needs attention, keep the team aligned, and protect every guest experience."}</p><Link className="gold-button" to={destination}>{isClient ? "Book your escape" : "Open today's workspace"} →</Link></div></section><section className="content-section"><div className="section-heading"><div><span>OUR COLLECTION</span><h2>Signature treatments</h2></div><Link to="/dashboard/services">Explore all →</Link></div><div className="feature-grid">{services.length ? services.map((service, index) => <Card key={service.id} cls={["massage", "tissue", "aroma"][index % 3]} name={service.name} text={service.description} price={formatMoney(service.price, business.currency)} duration={service.duration}/>) : <div className="panel empty">Add services to bring this collection to life.</div>}</div><div className="wellness-note"><span>✦</span><div><small>{business.name.toUpperCase()}</small><h3>{business.tagline}</h3></div><Link to={destination}>{isClient ? "Reserve your moment" : "View priorities"}</Link></div></section></>;
+  return <><section className="hero" style={heroStyle}><div><small>{isClient ? "WELLNESS LIVES HERE" : "YOUR BUSINESS, IN FOCUS"}</small><h1>Welcome back, {name}</h1><p>{isClient ? "Take time for what matters most—you.\nRelax. Reconnect. Be well." : "See what needs attention, keep the team aligned, and protect every guest experience."}</p><Link className="gold-button" to={destination}>{isClient ? "Book your escape" : "Open today's workspace"} →</Link></div></section><section className="content-section"><div className="section-heading"><div><span>OUR COLLECTION</span><h2>Signature treatments</h2></div><Link to="/dashboard/services">Explore all →</Link></div><div className="feature-grid">{services.length ? services.map((service, index) => <Card key={service.id} cls={["massage", "tissue", "aroma"][index % 3]} name={service.name} text={service.description} price={formatMoney(service.price, business.currency)} duration={service.duration}/>) : <div className="panel empty">Add services to bring this collection to life.</div>}</div><div className="wellness-note"><span>✦</span><div><small>{business.name.toUpperCase()}</small><h3>{business.tagline}</h3></div><Link to={destination}>{isClient ? "Reserve your moment" : "View priorities"}</Link></div></section></>;
 }
 
 function Card({ cls, name, text, price, duration }) { return <article className={`feature-card ${cls}`}><div><h3>{name}</h3><p>{text}</p><b>{duration} min · {price}</b></div></article>; }

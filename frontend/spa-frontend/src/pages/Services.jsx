@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { createService, deleteService, getServices, updateService } from "../api/api";
+import { createService, deleteService, getLocations, getServices, getSkills, updateService } from "../api/api";
 import { formatMoney, useBusiness } from "../context/BusinessContext";
+import { bookingLink, departmentEntries, departments } from "../departments";
 import "./Services.css";
 
-const emptyForm = { name: "", description: "", duration: 60, price: "", cleanup_buffer: 15, deposit_percent: 30, preparation: "", aftercare: "" };
+const emptyForm = { name: "", description: "", duration: 60, price: "", cleanup_buffer: 15, deposit_percent: 30, preparation: "", aftercare: "", department: "spa", image_url: "", location: null, required_skills: [] };
 
 export default function Services({ user }) {
   const { business } = useBusiness();
   const [services, setServices] = useState([]);
+  const [department, setDepartment] = useState("");
+  const [options, setOptions] = useState({ locations: [], skills: [] });
   const [error, setError] = useState("");
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState(null);
@@ -19,6 +22,13 @@ export default function Services({ user }) {
 
   const load = () => getServices().then(response => setServices(response.data)).catch(() => setError("We couldn't load the treatment menu right now."));
   useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!canManage) return;
+    Promise.all([getLocations(), getSkills()])
+      .then(([locations, skills]) => setOptions({ locations: locations.data, skills: skills.data }))
+      .catch(() => setError("Locations and skills could not be loaded."));
+  }, [canManage]);
+  const shown = services.filter(service => !department || department === service.department);
 
   const startEdit = service => {
     setEditing(service.id);
@@ -34,6 +44,7 @@ export default function Services({ user }) {
     try {
       if (editing) await updateService(editing, form); else await createService(form);
       await load();
+      setDepartment(form.department);
       reset();
     } catch (requestError) {
       const data = requestError.response?.data;
@@ -41,17 +52,37 @@ export default function Services({ user }) {
     } finally { setSaving(false); }
   };
   const remove = async service => {
-    if (!window.confirm(`Delete ${service.name}? Existing appointments may prevent deletion.`)) return;
-    try { await deleteService(service.id); await load(); } catch { setError("This service cannot be deleted while appointments use it."); }
+    if (!window.confirm(`Archive ${service.name}? Customers will no longer be able to book it.`)) return;
+    try { await deleteService(service.id); await load(); } catch { setError("The service could not be archived."); }
   };
 
   return <div className="page">
-    <div className="page-header"><div><span className="eyebrow">{canManage ? "SERVICE CATALOGUE" : "CURATED FOR YOU"}</span><h1>{canManage ? "Services and pricing" : "Rituals for restoration"}</h1></div>{canManage && <button className="gold-button service-add" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(emptyForm); }}>{showForm ? "Close" : "+ Add service"}</button>}</div>
-    <p className="services-intro">{canManage ? "Control the treatments customers can book, including price, duration, deposits and cleanup time." : "Every treatment is a pause from the noise—thoughtfully designed to release tension, restore energy, and bring you back to yourself."}</p>
+    <div className="page-header"><div><span className="eyebrow">{canManage ? "SERVICE CATALOGUE" : "CURATED FOR YOU"}</span><h1>{canManage ? "Services and pricing" : "Explore services"}</h1></div>{canManage && <button className="gold-button service-add" onClick={() => { setShowForm(!showForm); setEditing(null); setForm({ ...emptyForm, department: department || "spa" }); }}>{showForm ? "Close" : "+ Add service"}</button>}</div>
+    <p className="services-intro">{canManage ? "Manage the bookable menu, pricing and schedules for all four departments." : "Compare services across the spa, barber shop, nail parlour and hair salon."}</p>
+    <label className="department-filter">Department
+      <select value={department} onChange={event => setDepartment(event.target.value)}>
+        <option value="">All departments</option>
+        {departmentEntries.map(([id, info]) => <option key={id} value={id}>{info.label}</option>)}
+      </select>
+      {department && <Link to={bookingLink(department)}>View booking page</Link>}
+    </label>
     {error && <p className="ops-error">{error}</p>}
-    {canManage && showForm && <form className="panel service-editor" onSubmit={save}><h2>{editing ? "Edit treatment" : "Create a treatment"}</h2><div className="service-editor-grid"><label>Treatment name<input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} required/></label><label>Price ({business.currency})<input type="number" min="0" step="0.01" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} required/></label><label>Duration (minutes)<input type="number" min="5" value={form.duration} onChange={event => setForm({ ...form, duration: event.target.value })} required/></label><label>Cleanup buffer<input type="number" min="0" value={form.cleanup_buffer} onChange={event => setForm({ ...form, cleanup_buffer: event.target.value })}/></label><label>Deposit (%)<input type="number" min="0" max="100" value={form.deposit_percent} onChange={event => setForm({ ...form, deposit_percent: event.target.value })}/></label><label className="wide">Description<textarea value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} required/></label><label className="wide">Preparation instructions<textarea value={form.preparation} onChange={event => setForm({ ...form, preparation: event.target.value })}/></label><label className="wide">Aftercare instructions<textarea value={form.aftercare} onChange={event => setForm({ ...form, aftercare: event.target.value })}/></label></div><div className="editor-actions"><button type="button" onClick={reset}>Cancel</button><button className="submit-button" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create service"}</button></div></form>}
-    <div className="treatment-grid">{services.map((service, index) => <article className="treatment-card" key={service.id}><div className={`treatment-photo photo-${index % 3}`} role="img" aria-label={`${service.name} treatment`}></div><div className="treatment-body"><span className="eyebrow">SIGNATURE TREATMENT</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={`/dashboard/book?service=${service.id}`}><span>Book this treatment</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><button onClick={() => remove(service)}>Delete</button></div>}</div></article>)}</div>
-    {services.length === 0 && !error && <div className="panel empty">No services yet. Add the first treatment to open online booking.</div>}
-    <div className="services-promise"><div><span className="eyebrow">THE {business.name.toUpperCase()} PROMISE</span><h3>Unhurried care, tailored to every guest.</h3><p>Clear preparation, safe treatments and thoughtful aftercare.</p></div><span className="brand-mark">♢</span></div>
+    {canManage && showForm && <form className="panel service-editor" onSubmit={save}><h2>{editing ? "Edit service" : "Create a service"}</h2><div className="service-editor-grid">
+      <label>Department<select value={form.department} onChange={event => setForm({ ...form, department: event.target.value })}>
+        {departmentEntries.map(([id, info]) => <option key={id} value={id}>{info.label}</option>)}
+      </select></label>
+      <label>Location<select value={form.location ?? ""} onChange={event => setForm({ ...form, location: event.target.value || null })}>
+        <option value="">No fixed location</option>
+        {options.locations.filter(location => location.is_active).map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+      </select></label>
+      <label className="wide">Service photo URL<input type="url" value={form.image_url} onChange={event => setForm({ ...form, image_url: event.target.value })}/></label>
+      {options.skills.length > 0 && <label className="wide">Required skills (optional)<select multiple value={form.required_skills.map(String)}
+        onChange={event => setForm({ ...form, required_skills: Array.from(event.target.selectedOptions, option => Number(option.value)) })}>
+        {options.skills.map(skill => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
+      </select></label>}
+      <label>Service name<input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} required/></label><label>Price ({business.currency})<input type="number" min="0" step="0.01" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} required/></label><label>Duration (minutes)<input type="number" min="5" value={form.duration} onChange={event => setForm({ ...form, duration: event.target.value })} required/></label><label>Cleanup buffer<input type="number" min="0" value={form.cleanup_buffer} onChange={event => setForm({ ...form, cleanup_buffer: event.target.value })}/></label><label>Deposit (%)<input type="number" min="0" max="100" value={form.deposit_percent} onChange={event => setForm({ ...form, deposit_percent: event.target.value })}/></label><label className="wide">Description<textarea value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} required/></label><label className="wide">Preparation instructions<textarea value={form.preparation} onChange={event => setForm({ ...form, preparation: event.target.value })}/></label><label className="wide">Aftercare instructions<textarea value={form.aftercare} onChange={event => setForm({ ...form, aftercare: event.target.value })}/></label></div><div className="editor-actions"><button type="button" onClick={reset}>Cancel</button><button className="submit-button" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create service"}</button></div></form>}
+    <div className="treatment-grid">{shown.map((service, index) => <article className="treatment-card" key={service.id}>{service.image_url ? <img className="treatment-photo service-photo" src={service.image_url} alt="" loading="lazy"/>
+      : <div className={`treatment-photo ${service.department === "spa" ? `photo-${index % 3}` : `catalogue-photo-${service.department}`}`} aria-hidden="true"/>}<div className="treatment-body"><span className="eyebrow">{departments[service.department]?.label}</span><h2>{service.name}</h2><p>{service.description}</p><div className="treatment-meta"><span>◷ {service.duration} min</span><span>•</span><span>{formatMoney(service.price, business.currency)}</span></div>{isClient && <Link className="treatment-link" to={bookingLink(service.department, service.id)}><span>Book this service</span><span>→</span></Link>}{canManage && <div className="service-actions"><button onClick={() => startEdit(service)}>Edit</button><button onClick={() => remove(service)}>Archive</button></div>}</div></article>)}</div>
+    {shown.length === 0 && !error && <div className="panel empty">No bookable services in this department yet.</div>}
   </div>;
 }

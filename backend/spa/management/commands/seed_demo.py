@@ -7,6 +7,7 @@ from django.utils import timezone
 from spa.models import (
     Booking,
     BusinessSettings,
+    Department,
     Availability,
     ClientProfile,
     Location,
@@ -14,6 +15,7 @@ from spa.models import (
     Reminder,
     Room,
     Service,
+    Skill,
     StaffProfile,
     User,
 )
@@ -54,6 +56,9 @@ class Command(BaseCommand):
             ('owner_demo', 'owner', 'Amina', 'Kamau', '+254711000001'),
             ('reception_demo', 'receptionist', 'Njeri', 'Wambui', '+254711000002'),
             ('practitioner_demo', 'practitioner', 'Faith', 'Wahome', '+254711000003'),
+            ('barber_demo', 'practitioner', 'Brian', 'Mwangi', ''),
+            ('nails_demo', 'practitioner', 'Tasha', 'Achieng', ''),
+            ('salon_demo', 'practitioner', 'Zawadi', 'Njeri', ''),
             ('client_demo', 'client', 'Zuri', 'Otieno', '+254711000004'),
             ('client_rebook', 'client', 'Maya', 'Njoroge', '+254711000005'),
         ):
@@ -105,7 +110,7 @@ class Command(BaseCommand):
             ('Radiance Facial', 'Hydrating facial treatment for calm, luminous skin.', 50, '3800.00', 15),
         ):
             service, _ = Service.objects.update_or_create(
-                name=name,
+                name=name, department=Department.SPA,
                 defaults={
                     'description': description,
                     'duration': duration,
@@ -116,6 +121,45 @@ class Command(BaseCommand):
                 },
             )
             services[name] = service
+
+        department_setup = (
+            (Department.BARBER, 'barber_demo', 'Barber Chair 1', 'Barbering', (
+                ('Signature Fade', 'A clean taper or skin fade with a sharp finish.', 40, '1500.00'),
+                ('Haircut & Beard', 'A tailored cut, beard trim and hot towel finish.', 55, '2100.00'),
+                ('Beard Shape & Trim', 'Shape the beard and refine the neckline.', 25, '800.00'),
+            )),
+            (Department.NAILS, 'nails_demo', 'Manicure Station 1', 'Nail services', (
+                ('Gloss Gel Manicure', 'Nail shaping, cuticle care and a glossy gel colour.', 55, '1800.00'),
+                ('Gel Extensions & Nail Art', 'A full gel set with simple art and your preferred shape.', 90, '3200.00'),
+                ('Gel Removal & Care', 'Gentle product removal with a tidy, natural finish.', 35, '950.00'),
+            )),
+            (Department.SALON, 'salon_demo', 'Styling Chair 1', 'Hairstyling', (
+                ('Knotless Braids', 'Neat, lightweight medium knotless braids.', 180, '4500.00'),
+                ('Silk Press & Finish', 'A wash, heat protection and a smooth finish.', 100, '3200.00'),
+                ('Colour Consultation', 'Discuss your colour goal, hair history and a tailored quote.', 30, '1000.00'),
+            )),
+        )
+        for department, username, station, skill_name, offerings in department_setup:
+            specialist = users[username]
+            profile, _ = StaffProfile.objects.get_or_create(user=specialist, defaults={'departments': [department]})
+            profile.locations.add(location)
+            skill, _ = Skill.objects.get_or_create(name=skill_name)
+            profile.skills.add(skill)
+            Room.objects.update_or_create(
+                location=location, name=station, defaults={'department': department, 'is_active': True},
+            )
+            for weekday in range(6):
+                Availability.objects.update_or_create(
+                    staff=specialist, location=location, weekday=weekday, start_time=time(9),
+                    defaults={'end_time': time(18), 'is_break': False},
+                )
+            for name, description, duration, price in offerings:
+                service, _ = Service.objects.update_or_create(
+                    name=name, department=department,
+                    defaults={'description': description, 'duration': duration, 'price': price,
+                              'cleanup_buffer': 10, 'deposit_percent': 25, 'location': location, 'is_active': True},
+                )
+                service.required_skills.set([skill])
 
         today = timezone.localdate()
         booking_specs = (

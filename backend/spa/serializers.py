@@ -1,10 +1,11 @@
 from rest_framework import serializers
 from .models import (User, Service, Booking, Payment, Location, Room, Skill,
     ServiceAddon, StaffProfile, Availability, TimeOff, ClientProfile,
-    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings)
+    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department)
 from datetime import datetime, timedelta
+from decimal import Decimal
 from django.utils import timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from .scheduling import DaySchedule, eligible_practitioners, service_timezone
 import re
 
 # Registration Serializer
@@ -64,6 +65,9 @@ class BusinessSettingsSerializer(serializers.ModelSerializer):
 
 
 class ServiceSerializer(serializers.ModelSerializer):
+    duration = serializers.IntegerField(min_value=1, max_value=1439)
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0.00"))
+    deposit_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
     addons = serializers.StringRelatedField(many=True, read_only=True)
     class Meta:
         model = Service
@@ -71,8 +75,14 @@ class ServiceSerializer(serializers.ModelSerializer):
 
 
 class BookingSerializer(serializers.ModelSerializer):
+    therapist = serializers.PrimaryKeyRelatedField(queryset=User.objects.all())
     client = serializers.PrimaryKeyRelatedField(read_only=True)
     status = serializers.CharField(read_only=True)
+    desk_client = serializers.PrimaryKeyRelatedField(
+        queryset=User.objects.filter(role='client', is_active=True), write_only=True, required=False
+    )
+    department = serializers.CharField(source='service.department', read_only=True)
+    room_name = serializers.CharField(source='room.name', read_only=True, default='')
     client_name = serializers.SerializerMethodField()
     therapist_name = serializers.SerializerMethodField()
     service_name = serializers.CharField(source='service.name', read_only=True)
@@ -116,108 +126,39 @@ class BookingSerializer(serializers.ModelSerializer):
         wants_whatsapp = attrs.get('whatsapp_reminder', False)
         whatsapp_phone = attrs.get('whatsapp_phone', '').strip()
         request = self.context.get('request')
-        saved_phone = getattr(getattr(request, 'user', None), 'phone', '')
+        contact = attrs.get('desk_client') or getattr(request, 'user', None)
+        saved_phone = getattr(contact, 'phone', '')
         if wants_whatsapp and not (whatsapp_phone or saved_phone):
             raise serializers.ValidationError({'whatsapp_phone': 'Enter a WhatsApp number for the reminder.'})
         if whatsapp_phone and len(re.sub(r'\D', '', whatsapp_phone)) < 9:
             raise serializers.ValidationError({'whatsapp_phone': 'Enter a valid WhatsApp number including the country code.'})
 
-        booking_date = attrs.get('date')
-        booking_time = attrs.get('time')
-        service = attrs.get('service')
-        therapist = attrs.get('therapist')
-
-        try:
-            business_timezone = ZoneInfo(BusinessSettings.objects.get_or_create(pk=1)[0].timezone)
-        except ZoneInfoNotFoundError:
-            business_timezone = timezone.get_current_timezone()
-
-        if booking_date and booking_time:
-            starts_at = timezone.make_aware(datetime.combine(booking_date, booking_time), business_timezone)
-            if starts_at <= timezone.now():
-                raise serializers.ValidationError({'date': 'Bookings must be in the future.'})
-
-        if all((booking_date, booking_time, service, therapist)):
-            requested_start = datetime.combine(booking_date, booking_time)
-            requested_end = requested_start + timedelta(minutes=service.duration)
-            requested_cleanup_end = requested_end + timedelta(minutes=service.cleanup_buffer)
-
-            required_skill_ids = set(service.required_skills.values_list('id', flat=True))
-            if required_skill_ids:
-                try:
-                    practitioner_skill_ids = set(therapist.staff_profile.skills.values_list('id', flat=True))
-                except StaffProfile.DoesNotExist:
-                    practitioner_skill_ids = set()
-                if not required_skill_ids.issubset(practitioner_skill_ids):
-                    raise serializers.ValidationError(
-                        {'therapist': 'This practitioner does not have every skill required for the treatment.'}
-                    )
-
-            work_windows = therapist.availability.filter(weekday=booking_date.weekday(), is_break=False)
-            if work_windows.exists() and not any(
-                window.start_time <= booking_time and requested_cleanup_end.time() <= window.end_time
-                for window in work_windows
-            ):
-                raise serializers.ValidationError({'time': 'This time is outside the practitioner’s working hours.'})
-
-            breaks = therapist.availability.filter(weekday=booking_date.weekday(), is_break=True)
-            if any(
-                requested_start.time() < window.end_time and window.start_time < requested_cleanup_end.time()
-                for window in breaks
-            ):
-                raise serializers.ValidationError({'time': 'This time overlaps a practitioner break.'})
-
-            aware_start = timezone.make_aware(requested_start, business_timezone)
-            aware_end = timezone.make_aware(requested_cleanup_end, business_timezone)
-            if therapist.time_off.filter(
-                approved=True,
-                starts_at__lt=aware_end,
-                ends_at__gt=aware_start,
-            ).exists():
-                raise serializers.ValidationError({'time': 'This practitioner is approved for time off then.'})
-
-            existing = Booking.objects.filter(
-                therapist=therapist,
-                date=booking_date,
-            ).exclude(status='cancelled').select_related('service')
-            for booking in existing:
-                existing_start = datetime.combine(booking.date, booking.time)
-                existing_end = existing_start + timedelta(minutes=booking.service.duration)
-                if requested_start < existing_end and existing_start < requested_end:
-                    raise serializers.ValidationError(
-                        {'time': 'This therapist is unavailable during that time.'}
-                    )
-            def room_is_available(candidate):
-                room_bookings = Booking.objects.filter(
-                    room=candidate,
-                    date=booking_date,
-                ).exclude(status='cancelled').select_related('service')
-                for booking in room_bookings:
-                    existing_start = datetime.combine(booking.date, booking.time)
-                    existing_end = existing_start + timedelta(minutes=booking.service.duration + booking.service.cleanup_buffer)
-                    if requested_start < existing_end and existing_start < requested_cleanup_end:
-                        return False
-                return True
-
-            room = attrs.get('room')
-            if not room and service.location_id:
-                room = next(
-                    (candidate for candidate in service.location.rooms.filter(is_active=True) if room_is_available(candidate)),
-                    None,
-                )
-                if service.location.rooms.filter(is_active=True).exists() and room is None:
-                    raise serializers.ValidationError({'time': 'Every treatment room is occupied at that time.'})
-                if room:
-                    attrs['room'] = room
-                    attrs.setdefault('location', service.location)
-            elif room and not room_is_available(room):
-                raise serializers.ValidationError({'room':'This room is unavailable including cleanup time.'})
-
         return attrs
+
+    def validate_schedule(self, attrs):
+        service = attrs['service']
+        if not service.is_active:
+            raise serializers.ValidationError({'service': 'This service is no longer bookable.'})
+        room = attrs.get('room')
+        supplied_location = attrs.get('location')
+        location = service.location or supplied_location or (room.location if room else None)
+        if (location and not location.is_active
+                or supplied_location and supplied_location != location
+                or room and (room.location != location or room.department != service.department or not room.is_active)):
+            raise serializers.ValidationError({'location': 'Select an active location and resource for this service.'})
+        people = [person for person in eligible_practitioners(service, location)
+                  if person.pk == attrs['therapist'].pk]
+        schedule = DaySchedule(service, attrs['date'], location, people)
+        assigned_room, error = schedule.check(attrs['therapist'].pk, attrs['time'], getattr(room, 'pk', None))
+        if error:
+            raise serializers.ValidationError({'time': error})
+        attrs['location'] = location
+        attrs['room'] = assigned_room
 
     def create(self, validated_data):
         wants_whatsapp = validated_data.pop('whatsapp_reminder', False)
         whatsapp_phone = validated_data.pop('whatsapp_phone', '').strip()
+        validated_data.pop('desk_client', None)
         booking = super().create(validated_data)
 
         if whatsapp_phone and booking.client.phone != whatsapp_phone:
@@ -227,7 +168,7 @@ class BookingSerializer(serializers.ModelSerializer):
         if wants_whatsapp:
             appointment = timezone.make_aware(
                 datetime.combine(booking.date, booking.time),
-                timezone.get_current_timezone(),
+                service_timezone(booking.location),
             )
             scheduled_for = max(timezone.now(), appointment - timedelta(days=1))
             Reminder.objects.create(
@@ -293,7 +234,16 @@ class SkillSerializer(serializers.ModelSerializer):
 class ServiceAddonSerializer(serializers.ModelSerializer):
     class Meta: model = ServiceAddon; fields = '__all__'
 class StaffProfileSerializer(serializers.ModelSerializer):
-    class Meta: model = StaffProfile; fields = '__all__'
+    departments = serializers.ListField(child=serializers.ChoiceField(choices=Department.choices), required=False, allow_empty=False)
+
+    class Meta:
+        model = StaffProfile
+        fields = '__all__'
+
+    def validate_departments(self, value):
+        return sorted(set(value))
+
+
 class AvailabilitySerializer(serializers.ModelSerializer):
     class Meta: model = Availability; fields = '__all__'
 class TimeOffSerializer(serializers.ModelSerializer):

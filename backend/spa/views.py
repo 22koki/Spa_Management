@@ -1,7 +1,7 @@
 from rest_framework import generics
 from .models import (User, Service, Booking, Payment, Location, Room, Skill,
     ServiceAddon, StaffProfile, Availability, TimeOff, ClientProfile,
-    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings)
+    IntakeForm, AuditEvent, Reminder, Subscription, BusinessSettings, Department)
 from .serializers import *
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
@@ -9,7 +9,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework import viewsets
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated, SAFE_METHODS
 from rest_framework.response import Response
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -19,9 +19,9 @@ import hmac
 import os
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.db.models import Count, Sum, F, DecimalField
 from django.utils import timezone
+from .scheduling import DaySchedule, eligible_practitioners, service_timezone
 
 class IsAdminOrReadOnly(BasePermission):
     def has_permission(self, request, view):
@@ -113,9 +113,17 @@ class BusinessSettingsView(APIView):
 
 # --- Services ---
 class ServiceListCreate(generics.ListCreateAPIView):
-    queryset = Service.objects.all()
     serializer_class = ServiceSerializer
     permission_classes = [IsAdminOrReadOnly]
+
+    def get_queryset(self):
+        queryset = Service.objects.filter(is_active=True).prefetch_related('required_skills', 'addons')
+        department = self.request.query_params.get('department')
+        if department:
+            if department not in Department.values:
+                raise ValidationError({'department': 'Select a valid department.'})
+            queryset = queryset.filter(department=department)
+        return queryset.order_by('department', 'name', 'pk')
 
     def perform_create(self, serializer):
         service = serializer.save()
@@ -123,7 +131,7 @@ class ServiceListCreate(generics.ListCreateAPIView):
 
 
 class ServiceDetail(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Service.objects.all()
+    queryset = Service.objects.filter(is_active=True)
     serializer_class = ServiceSerializer
     permission_classes = [IsAdminOrReadOnly]
 
@@ -132,8 +140,9 @@ class ServiceDetail(generics.RetrieveUpdateDestroyAPIView):
         AuditEvent.objects.create(actor=self.request.user, action='updated service', object_type='Service', object_id=str(service.pk))
 
     def perform_destroy(self, instance):
-        AuditEvent.objects.create(actor=self.request.user, action='deleted service', object_type='Service', object_id=str(instance.pk))
-        instance.delete()
+        instance.is_active = False
+        instance.save(update_fields=['is_active'])
+        AuditEvent.objects.create(actor=self.request.user, action='archived service', object_type='Service', object_id=str(instance.pk))
 
 # --- Bookings ---
 class BookingListCreate(generics.ListCreateAPIView):
@@ -143,6 +152,9 @@ class BookingListCreate(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
         queryset = Booking.objects.select_related('client', 'therapist', 'service', 'payment')
+        department = self.request.query_params.get('department')
+        if department:
+            queryset = queryset.filter(service__department=department)
         if user.is_staff or user.role in ('admin','owner','manager','receptionist'):
             return queryset
         if user.role in ('therapist', 'practitioner'):
@@ -150,18 +162,62 @@ class BookingListCreate(generics.ListCreateAPIView):
         return queryset.filter(client=user)
 
     def perform_create(self, serializer):
-        if self.request.user.role != 'client':
-            raise PermissionDenied('Only clients can create bookings.')
+        user = self.request.user
+        attrs = serializer.validated_data
+        desk_client = attrs.get('desk_client')
+        staff_booking = desk_client is not None
+        if (staff_booking and not IsSpaAdmin().has_permission(self.request, self)
+                or not staff_booking and user.role != 'client'):
+            raise PermissionDenied('Create a booking for your own account or use the reception workspace.')
 
-        # Lock the therapist row so concurrent requests cannot both pass the
-        # availability check before either booking is committed.
         with transaction.atomic():
-            therapist = User.objects.select_for_update().get(
-                pk=serializer.validated_data['therapist'].pk
-            )
-            serializer.validated_data['therapist'] = therapist
-            serializer.validate(serializer.validated_data)
-            serializer.save(client=self.request.user, status='pending')
+            service = Service.objects.select_for_update().get(pk=attrs['service'].pk)
+            attrs['service'] = service
+            room = attrs.get('room')
+            location = service.location or attrs.get('location') or (room.location if room else None)
+            if location:
+                # Serialize room/station allocation for different staff at the same site.
+                Location.objects.select_for_update().get(pk=location.pk)
+            User.objects.select_for_update().get(pk=attrs['therapist'].pk)
+            serializer.validate_schedule(attrs)
+            booking = serializer.save(client=desk_client or user, status='confirmed' if staff_booking else 'pending')
+            if staff_booking:
+                AuditEvent.objects.create(actor=user, action='reception booked appointment',
+                                          object_type='Booking', object_id=str(booking.pk))
+
+
+class SlotQuerySerializer(serializers.Serializer):
+    service = serializers.PrimaryKeyRelatedField(queryset=Service.objects.filter(is_active=True))
+    date = serializers.DateField(required=False)
+    therapist = serializers.IntegerField(required=False, min_value=1)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def booking_slots(request):
+    query = SlotQuerySerializer(data=request.query_params)
+    query.is_valid(raise_exception=True)
+    service = query.validated_data['service']
+    location = service.location
+    people = list(eligible_practitioners(service, location)) if not location or location.is_active else []
+    zone = service_timezone(location)
+    today = timezone.localdate(timezone=zone)
+    day = query.validated_data.get('date')
+    slots = []
+    if day is not None:
+        if not today <= day <= today + timedelta(days=180):
+            raise ValidationError({'date': 'Choose a date within the next 180 days.'})
+        requested = query.validated_data.get('therapist')
+        selected = [person for person in people if requested in (None, person.pk)]
+        slots = sorted(DaySchedule(service, day, location, selected).available_slots(),
+                       key=lambda slot: (slot['time'], slot['therapist']))
+    return Response({
+        'today': today.isoformat(),
+        'location': location.name if location else None,
+        'practitioners': [{'id': person.pk, 'name': person.get_full_name() or person.username} for person in people],
+        'slots': slots,
+    })
+
 
 # --- Payments ---
 class PaymentCreate(generics.ListCreateAPIView):
@@ -178,12 +234,15 @@ class PaymentCreate(generics.ListCreateAPIView):
         return queryset.filter(booking__client=user)
 
     def create(self, request, *args, **kwargs):
-        if self.request.user.role != 'client':
-            raise PermissionDenied('Only clients can create payments.')
+        staff_checkout = request.user.role != 'client' and IsSpaAdmin().has_permission(request, self)
+        if request.user.role != 'client' and not staff_checkout:
+            raise PermissionDenied('Only clients and reception can create payments.')
+        if staff_checkout and request.data.get('method') not in ('cash', 'mpesa_till'):
+            raise PermissionDenied('Reception can record cash and M-PESA Till payments.')
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         booking = serializer.validated_data['booking']
-        if booking.client_id != self.request.user.id:
+        if not staff_checkout and booking.client_id != self.request.user.id:
             raise PermissionDenied('You can only pay for your own booking.')
         if Payment.objects.filter(booking=booking).exists():
             return Response(
@@ -425,15 +484,12 @@ def booking_status(request, pk):
         raise PermissionDenied('You cannot change this appointment.')
     if user.role == 'client' and not user.is_staff:
         business = BusinessSettings.objects.get_or_create(pk=1)[0]
-        try:
-            business_timezone = ZoneInfo(business.timezone)
-        except ZoneInfoNotFoundError:
-            business_timezone = timezone.get_current_timezone()
+        business_timezone = service_timezone(booking.location)
         appointment = timezone.make_aware(datetime.combine(booking.date, booking.time), business_timezone)
         if appointment - timezone.now() < timedelta(hours=business.cancellation_hours):
             return Response({
                 'status': [
-                    f'Online cancellation closes {business.cancellation_hours} hours before the appointment. Please contact the spa.'
+                    f'Online cancellation closes {business.cancellation_hours} hours before the appointment. Please contact reception.'
                 ]
             }, status=400)
     booking.status=new_status
@@ -445,9 +501,16 @@ def booking_status(request, pk):
 @api_view(['GET'])
 @permission_classes([IsSpaAdmin])
 def dashboard_report(request):
-    today=timezone.localdate()
-    bookings=Booking.objects.filter(date=today)
-    sales=Payment.objects.filter(status='paid', date_paid__date=today).aggregate(total=Sum('amount'))['total'] or 0
+    zone = service_timezone()
+    today = timezone.localdate(timezone=zone)
+    start = timezone.make_aware(datetime.combine(today, datetime.min.time()), zone)
+    bookings = Booking.objects.filter(date=today)
+    payments = Payment.objects.filter(status='paid', date_paid__gte=start, date_paid__lt=start + timedelta(days=1))
+    sales = payments.aggregate(total=Sum('amount'))['total'] or 0
+    bookings_by_department = {row['service__department']: row['total'] for row in
+                              bookings.values('service__department').annotate(total=Count('id'))}
+    sales_by_department = {row['booking__service__department']: row['total'] for row in
+                           payments.values('booking__service__department').annotate(total=Sum('amount'))}
     completed=bookings.filter(status='completed').count()
     no_shows=bookings.filter(status='no_show').count()
     practitioners=User.objects.filter(role__in=('therapist','practitioner'), is_active=True).count()
@@ -458,4 +521,9 @@ def dashboard_report(request):
     ]
     return Response({'date':today,'sales':sales,'appointments':bookings.count(),'completed':completed,
         'no_shows':no_shows,'staff_utilization':round((bookings.exclude(status='cancelled').count()/(practitioners*8))*100,1) if practitioners else 0,
-        'attention':attention})
+        'attention': attention,
+        'departments': [
+            {'id': department, 'label': label, 'appointments': bookings_by_department.get(department, 0),
+             'sales': sales_by_department.get(department, 0)}
+            for department, label in Department.choices
+        ]})

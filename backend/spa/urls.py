@@ -16,6 +16,7 @@ urlpatterns = [
     path('services/', ServiceListCreate.as_view()),
     path('services/<int:pk>/', ServiceDetail.as_view(), name='service-detail'),
     path('bookings/', BookingListCreate.as_view()),
+    path('bookings/slots/', booking_slots),
     path('bookings/<int:pk>/status/', booking_status),
     path('reports/dashboard/', dashboard_report),
     path('payments/', PaymentCreate.as_view(), name='payments'),

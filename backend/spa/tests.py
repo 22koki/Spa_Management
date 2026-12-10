@@ -7,6 +7,7 @@ from rest_framework.test import APITestCase
 
 from .models import (
     Availability,
+    Department,
     Booking,
     BusinessSettings,
     Location,
@@ -14,6 +15,8 @@ from .models import (
     Reminder,
     Room,
     Service,
+    Skill,
+    StaffProfile,
     User,
 )
 
@@ -478,3 +481,71 @@ class PublicBookingAndRolesTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.status, 'pending')
+
+
+class DepartmentWorkflowTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.barber = User.objects.create_user(username='dept-barber', role='practitioner')
+        cls.second_barber = User.objects.create_user(username='dept-barber-two', role='practitioner')
+        cls.nail_tech = User.objects.create_user(username='dept-nails', role='practitioner')
+        cls.guest = User.objects.create_user(username='dept-guest', role='client')
+        cls.reception = User.objects.create_user(username='dept-reception', role='receptionist')
+        cls.owner = User.objects.create_user(username='dept-owner', role='owner')
+        cls.site = Location.objects.create(name='Beauty House')
+        cls.day = timezone.localdate() + timedelta(days=4)
+        cutting = Skill.objects.create(name='Barbering')
+        for person in (cls.barber, cls.second_barber, cls.nail_tech):
+            department = Department.NAILS if person == cls.nail_tech else Department.BARBER
+            profile = StaffProfile.objects.create(user=person, departments=[department])
+            profile.locations.add(cls.site)
+            if person != cls.nail_tech:
+                profile.skills.add(cutting)
+            Availability.objects.create(staff=person, weekday=cls.day.weekday(), location=cls.site,
+                                        start_time=time(9), end_time=time(13))
+        cls.cut = Service.objects.create(name='Fade', description='Fade', department=Department.BARBER,
+                                         duration=30, cleanup_buffer=15, price='1000', location=cls.site)
+        cls.cut.required_skills.add(cutting)
+        cls.nails = Service.objects.create(name='Gel', description='Gel', department=Department.NAILS,
+                                           duration=45, price='1200', location=cls.site)
+        cls.chair = Room.objects.create(name='Barber chair', location=cls.site, department=Department.BARBER)
+        Room.objects.create(name='Nail table', location=cls.site, department=Department.NAILS)
+
+    def test_public_slots_respect_skills_and_department_resource_cleanup(self):
+        Booking.objects.create(client=self.guest, service=self.cut, therapist=self.barber, room=self.chair,
+                               location=self.site, date=self.day, time=time(9), status='confirmed')
+        result = self.client.get('/api/bookings/slots/', {'service': self.cut.pk, 'date': self.day})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual({person['id'] for person in result.data['practitioners']},
+                         {self.barber.pk, self.second_barber.pk})
+        self.assertEqual(result.data['slots'][0]['time'], '09:45')
+        nails = self.client.get('/api/bookings/slots/', {'service': self.nails.pk, 'date': self.day})
+        self.assertEqual(nails.data['slots'][0]['time'], '09:00')
+        self.assertNotIn('client', result.data['slots'][0])
+
+    def test_reception_books_and_checks_out_using_same_appointment(self):
+        payload = {'service': self.cut.pk, 'therapist': self.barber.pk,
+                   'date': self.day.isoformat(), 'time': '10:00', 'desk_client': self.guest.pk}
+        self.client.force_authenticate(self.guest)
+        self.assertEqual(self.client.post('/api/bookings/', payload).status_code, 403)
+        self.client.force_authenticate(self.reception)
+        result = self.client.post('/api/bookings/', payload)
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['client'], self.guest.pk)
+        self.assertEqual(result.data['department'], 'barber')
+        self.assertEqual(result.data['room'], self.chair.pk)
+        rival = {**payload, 'therapist': self.second_barber.pk, 'time': '10:15'}
+        self.assertEqual(self.client.post('/api/bookings/', rival).status_code, 400)
+        self.assertEqual(len(self.client.get('/api/bookings/', {'department': 'nails'}).data), 0)
+        self.assertEqual(self.client.post('/api/payments/', {'booking': result.data['id'], 'method': 'card'}).status_code, 403)
+        payment = self.client.post('/api/payments/', {'booking': result.data['id'], 'method': 'cash'})
+        self.assertEqual(payment.status_code, 201, payment.data)
+
+    def test_archiving_a_service_preserves_client_history(self):
+        booking = Booking.objects.create(client=self.guest, service=self.cut, therapist=self.barber,
+                                         room=self.chair, location=self.site, date=self.day, time=time(9))
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.delete(f'/api/services/{self.cut.pk}/').status_code, 204)
+        self.assertTrue(Booking.objects.filter(pk=booking.pk).exists())
+        self.assertEqual(self.client.get('/api/services/', {'department': 'barber'}).data, [])
+        self.assertEqual(self.client.get('/api/bookings/slots/', {'service': self.cut.pk}).status_code, 400)
