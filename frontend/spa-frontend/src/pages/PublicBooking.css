@@ -116,12 +116,22 @@
 .public-form-card h2 { font: 600 clamp(28px, 3.3vw, 40px)/1.1 Georgia, serif; margin: 0 0 22px; letter-spacing: -.035em; }
 .public-services { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .public-services label { border: 1px solid #ddd3cc; border-radius: 10px; cursor: pointer; overflow: hidden; position: relative; }
-.public-services label > div { padding: 18px 33px 12px 17px; }
+.public-service-details { position: relative; padding: 18px 38px 14px 17px; }
 .public-services label:hover, .public-services label.selected, .public-services label:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .public-services label.selected, .slot-picker label.selected { background: var(--surface); }
 .public-services input { position: absolute; top: 16px; right: 14px; accent-color: var(--accent); }
-.public-services img, .public-service-photo-fallback { display: block; width: 100%; height: 155px; object-fit: cover; }
+.public-service-photo {
+  display: block;
+  width: 100%;
+  height: clamp(145px, 16vw, 195px);
+  overflow: hidden;
+  background: #e9e0d7;
+}
+.public-service-photo img, .public-service-photo-fallback { display: block; width: 100%; height: 100%; object-fit: cover; }
 .public-service-photo-fallback { background: var(--hero-image) var(--hero-position) / cover; }
+@media (max-width: 760px) {
+  .public-service-photo { height: clamp(145px, 43vw, 180px); }
+}
 .public-services b, .public-services small { display: block; }
 .public-services small { color: var(--accent); font-weight: 650; margin: 7px 0; }
 .public-services p, .booking-preparation, .slot-location { color: #574f49; font-size: 14px; line-height: 1.5; }
